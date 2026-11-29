@@ -21,6 +21,11 @@ The system SHALL provide a workspace-level personal TODO board separate from pro
 - **AND** TODOs created manually or with a manually edited title or description remain eligible for display
 - **AND** turning the switch back on restores AI-generated cards to the board's normal display and ordering rules
 
+#### Scenario: Show the linked workstream's project
+- **WHEN** a TODO card has a visible primary workstream link
+- **THEN** the card's workstream tag displays the linked project's name alongside the workstream name
+- **AND** the tag opens the workstream assignment dialog
+
 #### Scenario: Switch workspace like book pages
 - **WHEN** the user changes between TODO and weekly reports
 - **THEN** a standalone top-right folded-corner control changes the application mode and the two modes have clearly different visual surfaces

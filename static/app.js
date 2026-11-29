@@ -3227,9 +3227,10 @@ function todoWorkstreamTag(todo) {
   const primary = links.primary;
   if (!primary && !(state.todoWorkstreamOptions || []).length) return "";
   const extra = (links.related || []).length ? ` +${links.related.length}` : "";
-  const label = primary ? `${escapeHtml(primary.name)}${extra}` : "＋ 工作线";
-  const title = primary ? `${primary.project_name} · ${primary.path || primary.name}` : "设置归属工作线";
-  return `<button type="button" class="todo-ws-tag${primary ? "" : " is-empty"}" title="${escapeAttr(title)}" onclick="event.stopPropagation(); openWorkstreamAssign('todo', ${todo.id})">${label}</button>`;
+  const project = primary?.project_name ? `${primary.project_name} · ` : "";
+  const label = primary ? `${project}${primary.name}${extra}` : "＋ 工作线";
+  const title = primary ? `${project}${primary.path || primary.name}` : "设置归属工作线";
+  return `<button type="button" class="todo-ws-tag${primary ? "" : " is-empty"}" title="${escapeAttr(title)}" onclick="event.stopPropagation(); openWorkstreamAssign('todo', ${todo.id})">${escapeHtml(label)}</button>`;
 }
 
 function openWorkstreamAssign(kind, id) {

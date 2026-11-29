@@ -1509,6 +1509,7 @@ body.logged-out .assistant-panel { display: none; }
   line-height: 1.2;
 }
 .ws-tag { margin-top: 6px; }
+.todo-ws-tag { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 span.ws-tag { cursor: default; }
 .ws-tag.is-empty, .todo-ws-tag.is-empty { border-style: dashed; border-color: var(--hairline); background: transparent; color: var(--muted); }
 .todo-card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

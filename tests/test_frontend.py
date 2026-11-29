@@ -1830,6 +1830,17 @@ globalThis.fetch = async (path, options) => {
   if (!link || link.options.method !== "PUT" || JSON.parse(link.options.body).workstream_id !== 13) throw new Error("git assignment call missing");
   if (!renderRepoWorkstream({ id: 3, workstream_id: 11 }).includes('value="11" selected')) throw new Error("repo default workstream not preselected");
 
+  const linkedTodo = renderTodoCard({
+    id: 7, title: "交付确认", status: "todo",
+    workstreams: { primary: { name: "实车<测试>", path: "东风交付 / 实车<测试>", project_name: "东风 & 合作" }, related: [{ id: 12 }] },
+  });
+  if (!linkedTodo.includes(">东风 &amp; 合作 · 实车&lt;测试&gt; +1</button>")) {
+    throw new Error("TODO workstream tag should display the linked project and workstream");
+  }
+  if (!linkedTodo.includes('title="东风 &amp; 合作 · 东风交付 / 实车&lt;测试&gt;"') || !linkedTodo.includes("openWorkstreamAssign('todo', 7)")) {
+    throw new Error("TODO tag should keep its full path and assignment action");
+  }
+
   // risks live in the project overview; a workstream warning opens its line
   state.workspace.progress_status = "at risk";
   state.workspace.risks = [{ rule: "workstream_overdue", severity: "high", title: "工作线「东风交付」逾期", details: "", status: "active", source_ref: "workstream:11" }];
