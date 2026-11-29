@@ -265,3 +265,7 @@ Validation (2026-11-23): All 244 unit tests and node --check passed; OpenSpec va
 ## 29. 项目计划 tab restored
 
 - [x] 29.1 Move the project plan back to its own 项目计划 tab after 周报; risks stay in 工作线 (see `add-project-workstreams` §9)
+
+## 30. Workstream detail and TODO table
+
+- [x] 30.1 Show open TODO counts, organize workstream detail into tabs, and add a TODO table with shared importance marking (see `add-project-workstreams`)

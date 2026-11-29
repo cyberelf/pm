@@ -837,6 +837,15 @@ class WorkstreamTest(unittest.TestCase):
         self.assertEqual((status, detail["milestones"][0]["status"]), (200, "complete"))
         status, parent = call("reader", "GET", f"{base}/{ids[0]}")
         self.assertEqual([c["name"] for c in parent["child_items"]], ["实车测试"])
+        status, board = call("writer", "POST", "/api/todos", {"title": "确认进场计划", "workstream_id": child})
+        self.assertEqual(status, 201)
+        todo_id = next(t["id"] for t in board["todos"] if t["title"] == "确认进场计划")
+        self.assertEqual(call("owner", "POST", f"/api/todos/{todo_id}/star")[0], 400)
+        status, board = call("writer", "POST", f"/api/todos/{todo_id}/star")
+        self.assertEqual((status, board["starred"]), (200, True))
+        detail = call("owner", "GET", f"{base}/{child}")[1]
+        self.assertEqual((detail["todos_open"], detail["todos"][0]["starred"], detail["todos"][0]["mine"]), (1, 1, False))
+        self.assertEqual(call("reader", "GET", f"{base}/{child}")[1]["todos_open"], 0)
         status, detail = call("writer", "DELETE", f"{base}/{child}/milestones/{milestone}")
         self.assertEqual((status, detail["milestones"]), (200, []))
         status, data = call("writer", "PUT", f"/api/projects/{self.project}/plan",

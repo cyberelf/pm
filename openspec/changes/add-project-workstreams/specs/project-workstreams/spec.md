@@ -87,7 +87,12 @@ The system SHALL provide a 工作线 workspace view with a workstream × week ma
 
 #### Scenario: Open the matrix
 - **WHEN** a reader opens the 工作线 tab
-- **THEN** each workstream shows its health, owner and one cell per recent week
+- **THEN** each workstream shows its health, owner, number of visible open TODOs, and one cell per recent week
+
+#### Scenario: Navigate workstream detail sections
+- **WHEN** a user opens a workstream detail
+- **THEN** its overview, TODOs, weekly progress, milestones, and linked evidence have separate tabs with a bounded content panel
+- **AND** the workstream overview shows the number of linked open TODOs the viewer can see
 
 #### Scenario: Filtered upload
 - **WHEN** a writer uploads a file while the sources view is filtered to a workstream
@@ -113,6 +118,12 @@ The system SHALL treat past project weeks as locked for workstream snapshots: ma
 
 ### Requirement: Workstream TODOs
 The system SHALL keep a workstream's follow-ups as ordinary TODOs linked to it (the former 待跟踪项 are migrated: each open item becomes an open TODO, done items are dropped). TODOs SHALL stay private to their account: the workstream view SHALL show a viewer their own linked TODOs, and the project owner SHALL also see the members' linked TODOs read-only. A member with upload access SHALL be able to add a TODO from the workstream view, which lands on their own TODO board linked to the workstream. 「AI 整理」 SHALL add follow-ups found in the current week's evidence as TODOs (marked AI 整理, skipping titles that match a TODO already linked to the workstream) on the board of the workstream 负责人's account when that account can open the project, else of the project owner, and SHALL close only its own TODOs that nobody has edited; a person's title or description edit SHALL take a TODO out of the agent's hands. TODOs carry no due date and raise no warnings.
+
+#### Scenario: Track linked TODOs in the workstream
+- **WHEN** the viewer opens the TODO tab
+- **THEN** a table shows each visible TODO's importance, content, status and available actions
+- **AND** the viewer can toggle importance for their own TODOs and the same star appears on their TODO board
+- **AND** actions for the viewer's open TODOs are visible without hovering
 
 #### Scenario: Agent follow-up
 - **WHEN** this week's evidence for a workstream mentions a new follow-up

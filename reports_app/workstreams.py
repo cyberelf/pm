@@ -714,7 +714,7 @@ def workstream_todos(conn, project_id, workstream_id, viewer_id, closed_limit=20
     """Open TODOs linked to the workstream, then the most recently closed."""
     scope, params = _todo_scope(conn, project_id, viewer_id)
     sql = f"""
-        SELECT t.id, t.title, t.description, t.status, t.source, t.user_id, t.updated_at, t.closed_at, t.close_reason,
+        SELECT t.id, t.title, t.description, t.status, t.source, t.starred, t.user_id, t.updated_at, t.closed_at, t.close_reason,
                tw.is_primary, u.username
         FROM todo_workstreams tw JOIN todos t ON t.id = tw.todo_id LEFT JOIN users u ON u.id = t.user_id
         WHERE tw.workstream_id = ?{scope} AND {{status}}

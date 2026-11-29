@@ -1643,7 +1643,7 @@ globalThis.fetch = async (path, options) => {
     workstreams: {
       weeks: ["2026-W47", "2026-W48"], current_week: "2026-W48", unassigned_materials: 1,
       workstreams: [
-        { id: 11, name: "东风交付", status: "active", health: "on track", owner_label: "高鹏", target_date: "", material_total: 2,
+        { id: 11, name: "东风交付", status: "active", health: "on track", owner_label: "高鹏", target_date: "", material_total: 2, todos_open: 2,
           cells: [cell("2026-W47", { status: "advanced", summary: "完成联调", next_step: "验收" }, 1), cell("2026-W48", null, 2)] },
         { id: 12, name: "融资", status: "paused", health: "paused", owner_label: "", target_date: "", material_total: 0,
           cells: [cell("2026-W47", null, 0), cell("2026-W48", null, 0)] },
@@ -1654,7 +1654,8 @@ globalThis.fetch = async (path, options) => {
   state.workstreamView = "matrix";
   renderWorkstreams(state.workspace);
   const html = document.getElementById("ws-board").innerHTML;
-  for (const needle of ["完成联调", "2 份资料", ">W48<", "未归类资料 1", "AI 整理", 'data-workstream-id="12"', "归类 3 份资料", "高鹏"]) {
+  for (const needle of ["完成联调", "2 份资料", ">W48<", "未归类资料 1", "AI 整理", 'data-workstream-id="12"', "归类 3 份资料", "高鹏",
+                        'data-label="未完成 TODO" class="ws-overview-items">0', 'data-label="未完成 TODO" class="ws-overview-items">2']) {
     if (!html.includes(needle)) throw new Error(`matrix missing ${needle}`);
   }
 
@@ -1719,20 +1720,40 @@ globalThis.fetch = async (path, options) => {
   state.workstreamDetail = {
     id: 11, projectId: 3, name: "东风交付", health: "at risk", current_week: "2026-W48", snapshots: [], materials: [], milestones: [],
     todos: [
-      { id: 7, title: "确认实车排期", status: "doing", source: "auto", mine: true, username: "darren" },
-      { id: 9, title: "提交安全报告", status: "todo", source: "manual", mine: false, username: "writer" },
+      { id: 7, title: "确认实车排期", description: "核对 <日期>", status: "doing", source: "auto", mine: true, username: "darren" },
+      { id: 9, title: "提交安全报告", status: "todo", source: "manual", starred: 1, mine: false, username: "writer" },
       { id: 8, title: "签署确认单", status: "closed", source: "manual", mine: true, username: "darren", closed_at: "2026-11-23T10:00:00+00:00" },
     ],
   };
   renderWorkstreamDetail();
+  const overview = document.getElementById("workstream-detail").innerHTML;
+  if (!overview.includes("未完成 TODO</h3>") || !overview.includes(">2 项</button>") || overview.includes("确认实车排期")) {
+    throw new Error("overview should show the open count and leave the table in the TODO tab");
+  }
+  if (!renderOverviewWorkstreams(state.workspace).includes('<th scope="col">未完成 TODO</th>')) throw new Error("project overview missing open TODO count");
+  handleWorkstreamDetailTabKey({ key: "ArrowRight", preventDefault() {} }, "overview");
   const detail = document.getElementById("workstream-detail").innerHTML;
   for (const needle of ["TODO <small>2 项未完成 · 含成员的 TODO", "AI 整理", "进行中", "writer", "最近关闭 1", "closeWorkstreamTodo(7)",
-                        "moveWorkstreamTodo(7, 'todo')", "本周 W48", "过去的周已锁定", "addWorkstreamTodo(event, 11)"]) {
+                        "moveWorkstreamTodo(7, 'todo')", "addWorkstreamTodo(event, 11)", '<table class="ws-todo-table"',
+                        "核对 &lt;日期&gt;", "starWorkstreamTodo(7, this)", 'role="img" aria-label="重要"']) {
     if (!detail.includes(needle)) throw new Error(`detail missing ${needle}`);
   }
-  if (detail.includes("closeWorkstreamTodo(9)")) throw new Error("members' TODOs are read-only");
-  if (detail.includes('id="ws-snap-week"')) throw new Error("past weeks should not be selectable");
+  if (detail.includes("closeWorkstreamTodo(9)") || detail.includes("starWorkstreamTodo(9, this)")) throw new Error("members' TODOs are read-only");
+  if (detail.includes("过去的周已锁定")) throw new Error("the weekly timeline should have its own tab");
+  switchWorkstreamDetailSection("progress");
+  const progressDetail = document.getElementById("workstream-detail").innerHTML;
+  if (!progressDetail.includes("本周 W48") || !progressDetail.includes("过去的周已锁定") || progressDetail.includes('id="ws-snap-week"')) {
+    throw new Error("past weeks should remain locked in the weekly timeline tab");
+  }
   updateTodos = () => {};
+  const originalLoadDetail = loadWorkstreamDetail;
+  let reloadedWorkstream;
+  loadWorkstreamDetail = async (id) => { reloadedWorkstream = id; };
+  await starWorkstreamTodo(7, { disabled: false });
+  if (fetchCalls.at(-1).path !== "/api/todos/7/star" || fetchCalls.at(-1).options.method !== "POST" || reloadedWorkstream !== 11) {
+    throw new Error("workstream stars should reuse the board endpoint and refresh the detail");
+  }
+  loadWorkstreamDetail = originalLoadDetail;
   await addWorkstreamTodo({ preventDefault() {}, target: { elements: { title: { value: "确认场地" } } } }, 11);
   const added = fetchCalls.find((c) => c.path === "/api/todos" && c.options.method === "POST");
   if (!added || JSON.stringify(JSON.parse(added.options.body)) !== JSON.stringify({ title: "确认场地", workstream_id: 11 })) {
@@ -1779,12 +1800,16 @@ globalThis.fetch = async (path, options) => {
     child_items: [{ id: 13, name: "实车测试", status: "active", health: "at risk", owner_label: "", target_date: "", todos_open: 2 }],
     milestones: [{ id: 2, title: "验收", target_date: "2026-12-20", status: "planned", workstream_id: 11 },
                  { id: 1, title: "联调", target_date: "2026-11-10", status: "complete", workstream_id: 11 }] };
-  renderWorkstreamDetail();
+  switchWorkstreamDetailSection("overview");
   const family = document.getElementById("workstream-detail").innerHTML;
-  for (const needle of ["子工作线 <small>1</small>", "实车测试", "2 项 TODO", "子工作线「实车测试」有风险", "已完成 1/2", "新增里程碑", "＋ 子工作线"]) {
+  for (const needle of ["子工作线 <small>1</small>", "实车测试", "2 项 TODO", "子工作线「实车测试」有风险", "＋ 子工作线"]) {
     if (!family.includes(needle)) throw new Error(`detail missing ${needle}`);
   }
-  if (family.indexOf("联调") > family.indexOf("验收")) throw new Error("milestones should be ordered by date");
+  switchWorkstreamDetailSection("milestones");
+  const milestones = document.getElementById("workstream-detail").innerHTML;
+  if (!milestones.includes("已完成 1/2") || !milestones.includes("新增里程碑") || milestones.indexOf("联调") > milestones.indexOf("验收")) {
+    throw new Error("milestones should be editable and ordered by date in their own tab");
+  }
   await toggleWorkstreamMilestone(11, 2, true);
   const done = fetchCalls.at(-1);
   if (done.path !== "/api/projects/3/workstreams/11/milestones/2" || JSON.parse(done.options.body).status !== "complete") {
@@ -1795,7 +1820,7 @@ globalThis.fetch = async (path, options) => {
   state.workstreamDetail.git_items = [
     { id: 41, repo: "CogDefend/cogdefend", kind: "pr", number: 12, title: "规则引擎重构", state: "merged", url: "https://x/12", author: "dev", week_key: "2026-W48", updated_at: "2026-11-20T00:00:00Z", workstream_id: 11, link_source: "repo" },
   ];
-  renderWorkstreamDetail();
+  switchWorkstreamDetailSection("evidence");
   const gitDetail = document.getElementById("workstream-detail").innerHTML;
   for (const needle of ["1 条 PR/Issue", "PR · 已合并", "cogdefend#12", "仓库默认归属", "openWorkstreamAssign('git', 41)",
                         'class="ws-chip is-pr is-success"', 'data-primary="git:https://x/12"', "ws-chip-legend"]) {

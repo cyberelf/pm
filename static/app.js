@@ -59,6 +59,7 @@ const state = {
   sourceWorkstreamFilter: "all",
   workstreamId: null, // the open 工作线 sub-tab; null shows the board
   workstreamTabs: [],
+  workstreamDetailSections: new Map(),
   workstreamTabsProject: null,
   workstreamDetail: null,
   workstreamAssign: null,
@@ -2191,7 +2192,7 @@ function wsDay(value) {
 
 function wsItemsSide(item) {
   const total = (item.todos_open || 0) + (item.todos_done || 0);
-  if (!total) return `<span class="ws-progress-none">—</span>`;
+  if (!total) return `<small>0 未完成</small>`;
   const pct = Math.round(((item.todos_done || 0) / total) * 100);
   return `
     <span class="ws-items-bar" role="img" aria-label="TODO 完成 ${item.todos_done}/${total}"><span style="width:${pct}%"></span></span>
@@ -2397,6 +2398,7 @@ function closeWorkstreamTab(id) {
   const index = state.workstreamTabs.indexOf(id);
   if (index < 0) return;
   state.workstreamTabs.splice(index, 1);
+  state.workstreamDetailSections.delete(id);
   if (state.workstreamId !== id) {
     renderWorkstreamSubtabs();
     return;
@@ -2414,6 +2416,7 @@ function renderWorkstreams(ws) {
   if (state.workstreamTabsProject !== ws.project.id) {
     state.workstreamTabsProject = ws.project.id;
     state.workstreamTabs = [];
+    state.workstreamDetailSections.clear();
     state.workstreamId = null;
     state.workstreamDetail = null;
   }
@@ -2464,6 +2467,7 @@ function renderWorkstreams(ws) {
           <small>${meta || `${item.material_total} 份资料`}</small>
         </th>
         ${(item.cells || []).map((cell) => wsCell(cell, data.current_week)).join("")}
+        <td data-label="未完成 TODO" class="ws-overview-items">${item.todos_open || 0}</td>
       </tr>`;
   }).join("");
   const progress = state.workstreamView !== "matrix";
@@ -2480,7 +2484,7 @@ function renderWorkstreams(ws) {
   const body = progress
     ? renderWorkstreamProgress(data, items)
     : `<table class="table ws-matrix">
-        <thead><tr><th scope="col" class="ws-name">工作线</th>${head}</tr></thead>
+        <thead><tr><th scope="col" class="ws-name">工作线</th>${head}<th scope="col">未完成 TODO</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>`;
   const legend = progress
@@ -2551,6 +2555,34 @@ async function loadWorkstreamDetail(id) {
   renderWorkstreamDetail();
 }
 
+const WORKSTREAM_DETAIL_SECTIONS = {
+  overview: "概览",
+  todos: "TODO",
+  progress: "周进展",
+  milestones: "里程碑",
+  evidence: "关联资料",
+};
+
+function switchWorkstreamDetailSection(section) {
+  state.workstreamDetailSections.set(state.workstreamId, section);
+  renderWorkstreamDetail();
+  $(`ws-detail-tab-${section}`)?.focus();
+}
+
+function handleWorkstreamDetailTabKey(event, section) {
+  const sections = Object.keys(WORKSTREAM_DETAIL_SECTIONS);
+  const index = sections.indexOf(section);
+  const destinations = {
+    ArrowLeft: sections[(index + sections.length - 1) % sections.length],
+    ArrowRight: sections[(index + 1) % sections.length],
+    Home: sections[0],
+    End: sections.at(-1),
+  };
+  if (!Object.hasOwn(destinations, event.key)) return;
+  event.preventDefault();
+  switchWorkstreamDetailSection(destinations[event.key]);
+}
+
 function renderWorkstreamDetail() {
   const el = $("workstream-detail");
   if (!el) return;
@@ -2564,7 +2596,6 @@ function renderWorkstreamDetail() {
     return;
   }
   const writable = canWriteWorkspace();
-  const currentWeek = d.current_week || state.workspace?.workstreams?.current_week || "";
   const order = wsSiblings(d.id);
   const index = order.indexOf(d.id);
   const meta = [WS_HEALTH_LABELS[d.health] || d.health, d.owner_label, d.target_date ? `截止 ${d.target_date}` : ""]
@@ -2572,7 +2603,53 @@ function renderWorkstreamDetail() {
   const parentLink = d.parent
     ? `<span class="ws-parent-link">上级工作线 <button type="button" class="link-button" onclick="selectWorkstream(${d.parent.id})">${escapeHtml(d.parent.name)}</button></span>`
     : "";
+  const section = state.workstreamDetailSections.get(d.id) || "overview";
+  const openTodos = d.todos_open ?? (d.todos || []).filter((todo) => todo.status !== "closed").length;
+  const closedList = $("ws-closed-todos");
+  const showClosed = closedList?.dataset.workstreamId === String(d.id) && closedList.open;
+  const tabs = Object.entries(WORKSTREAM_DETAIL_SECTIONS).map(([key, label]) => {
+    const selected = key === section;
+    return `<button type="button" id="ws-detail-tab-${key}" role="tab" aria-selected="${selected}" aria-controls="ws-detail-panel-${key}"
+      tabindex="${selected ? 0 : -1}" class="${selected ? "active" : ""}" onclick="switchWorkstreamDetailSection('${key}')"
+      onkeydown="handleWorkstreamDetailTabKey(event, '${key}')">${label}${key === "todos" ? ` <span>${openTodos}</span>` : ""}</button>`;
+  }).join("");
   const alerts = [...(d.overdue_reasons || []), ...(d.child_alerts || [])];
+  const sections = {
+    overview: () => `
+      ${d.goal ? `<section class="ws-detail-block"><h3>目标</h3><p class="workstream-goal">${escapeHtml(d.goal)}</p></section>` : ""}
+      ${alerts.length ? `<p class="workstream-alert">${escapeHtml(alerts.join("；"))}</p>` : ""}
+      <section class="ws-detail-block"><h3>未完成 TODO</h3><button type="button" class="link-button" onclick="switchWorkstreamDetailSection('todos')">${openTodos} 项</button></section>
+      ${(d.child_items || []).length ? `<section class="ws-detail-block">${renderWorkstreamChildren(d)}</section>` : ""}`,
+    todos: () => renderWorkstreamTodos(d, showClosed),
+    progress: () => renderWorkstreamTimeline(d, writable),
+    milestones: () => renderWorkstreamMilestones(d, writable),
+    evidence: () => renderWorkstreamEvidence(d, writable),
+  };
+  el.innerHTML = `
+    <div class="panel workstream-detail">
+      <div class="panel-head"><h2>${escapeHtml(d.name)}</h2><span>${meta}${parentLink ? ` · ${parentLink}` : ""}</span></div>
+      <div class="row">
+        ${writable ? `
+          <button type="button" onclick="openWorkstreamDialog(${d.id})">编辑</button>
+          <button type="button" onclick="moveWorkstream(${d.id}, -1)" ${index <= 0 ? "disabled" : ""}>上移</button>
+          <button type="button" onclick="moveWorkstream(${d.id}, 1)" ${index < 0 || index >= order.length - 1 ? "disabled" : ""}>下移</button>
+          ${d.parent || d.status === "done" ? "" : `<button type="button" onclick="openWorkstreamDialog(null, ${d.id})">＋ 子工作线</button>`}
+          ${d.status === "done"
+            ? `<button type="button" onclick="setWorkstreamClosed(${d.id}, false)">重新打开</button>`
+            : `<button type="button" onclick="setWorkstreamClosed(${d.id}, true)">关闭</button>`}` : ""}
+        <button type="button" onclick="showWorkstreamMaterials(${d.id})">在过程资料中查看</button>
+        ${writable ? `<button type="button" class="danger" onclick="deleteWorkstream(${d.id})">删除</button>` : ""}
+      </div>
+    </div>
+    <div class="source-tabs ws-detail-tabs" role="tablist" aria-label="工作线详情">${tabs}</div>
+    ${Object.keys(sections).map((key) => `
+      <section class="panel ws-detail-content${key === section ? "" : " hidden"}" id="ws-detail-panel-${key}" role="tabpanel"
+        aria-labelledby="ws-detail-tab-${key}" tabindex="0">${key === section ? sections[key]() : ""}</section>`).join("")}`;
+  ensureTableScrollContainers();
+}
+
+function renderWorkstreamTimeline(d, writable) {
+  const currentWeek = d.current_week || state.workspace?.workstreams?.current_week || "";
   const timeline = (d.snapshots || []).map((snap) => `
     <li>
       <span class="ws-timeline-week">${escapeHtml(snap.week_key)}</span>
@@ -2590,38 +2667,7 @@ function renderWorkstreamDetail() {
       <input id="ws-snap-next" maxlength="300" placeholder="下一步（可选）">
       <button type="button" onclick="saveWorkstreamSnapshot(${d.id})">记录</button>
     </div>` : "";
-  el.innerHTML = `
-    <div class="panel workstream-detail">
-      <div class="panel-head"><h2>${escapeHtml(d.name)}</h2><span>${meta}${parentLink ? ` · ${parentLink}` : ""}</span></div>
-      ${d.goal ? `<p class="workstream-goal">${escapeHtml(d.goal)}</p>` : ""}
-      ${alerts.length ? `<p class="workstream-alert">${escapeHtml(alerts.join("；"))}</p>` : ""}
-      <div class="row">
-        ${writable ? `
-          <button type="button" onclick="openWorkstreamDialog(${d.id})">编辑</button>
-          <button type="button" onclick="moveWorkstream(${d.id}, -1)" ${index <= 0 ? "disabled" : ""}>上移</button>
-          <button type="button" onclick="moveWorkstream(${d.id}, 1)" ${index < 0 || index >= order.length - 1 ? "disabled" : ""}>下移</button>
-          ${d.parent || d.status === "done" ? "" : `<button type="button" onclick="openWorkstreamDialog(null, ${d.id})">＋ 子工作线</button>`}
-          ${d.status === "done"
-            ? `<button type="button" onclick="setWorkstreamClosed(${d.id}, false)">重新打开</button>`
-            : `<button type="button" onclick="setWorkstreamClosed(${d.id}, true)">关闭</button>`}` : ""}
-        <button type="button" onclick="showWorkstreamMaterials(${d.id})">在过程资料中查看</button>
-        ${writable ? `<button type="button" class="danger" onclick="deleteWorkstream(${d.id})">删除</button>` : ""}
-      </div>
-      <div class="grid-2 workstream-detail-grid">
-        <section>
-          ${renderWorkstreamTodos(d)}
-          <h3>周进展 <small>过去的周已锁定</small></h3>
-          ${snapshotForm}
-          <ol class="workstream-timeline">${timeline}</ol>
-        </section>
-        <section>
-          ${renderWorkstreamChildren(d, writable)}
-          ${renderWorkstreamMilestones(d, writable)}
-          ${renderWorkstreamEvidence(d, writable)}
-        </section>
-      </div>
-    </div>`;
-  ensureTableScrollContainers();
+  return `<h3>周进展 <small>过去的周已锁定</small></h3>${snapshotForm}<ol class="workstream-timeline">${timeline}</ol>`;
 }
 
 // 关联资料与 PR / Issue as icon chips: the shape is the type, the color the
@@ -2769,7 +2815,7 @@ function wsChipClick(event, button) {
   else if (kind === "git" && value) window.open(value, "_blank", "noopener");
 }
 
-function renderWorkstreamChildren(d, writable) {
+function renderWorkstreamChildren(d) {
   if (d.parent) return "";
   const kids = d.child_items || [];
   if (!kids.length) return "";
@@ -2890,34 +2936,46 @@ function deleteWorkstreamMilestone(workstreamId, id) {
 // their board), plus the members' ones read-only for the project owner
 function renderWorkstreamTodo(t) {
   const closed = t.status === "closed";
+  const doing = t.status === "doing";
+  const action = doing ? "移回待办" : "开始";
+  const title = escapeHtml(t.title);
   const meta = [
-    closed ? (t.closed_at ? `关闭于 ${escapeHtml(formatChinaTime(t.closed_at))}` : "已关闭") : t.status === "doing" ? "进行中" : "待办",
+    closed && t.closed_at ? `关闭于 ${formatChinaTime(t.closed_at)}` : "",
     t.source === "auto" ? "AI 整理" : "",
-    t.mine ? "" : escapeHtml(t.username || ""),
+    t.mine ? "" : t.username,
   ].filter(Boolean).join(" · ");
-  const mark = t.mine && !closed
-    ? `<input type="checkbox" aria-label="关闭：${escapeAttr(t.title)}" onclick="event.preventDefault(); closeWorkstreamTodo(${t.id})">`
-    : `<span class="ws-item-mark" aria-hidden="true">${closed ? "✓" : "○"}</span>`;
+  const starred = !!t.starred;
+  const starLabel = starred ? "取消重要标记" : "标为重要";
+  const mark = t.mine
+    ? `<button type="button" class="ws-todo-star${starred ? " starred" : ""}" title="${starLabel}" aria-label="${starLabel}：${title}"
+        aria-pressed="${starred}" onclick="starWorkstreamTodo(${t.id}, this)">${faIcon(starred ? "star" : "starOutline")}</button>`
+    : starred ? `<span class="ws-todo-star starred" role="img" aria-label="重要">${faIcon("star")}</span>` : "—";
   const actions = t.mine && !closed
-    ? `<span class="ws-item-actions"><button type="button" class="link-button" onclick="moveWorkstreamTodo(${t.id}, '${t.status === "doing" ? "todo" : "doing"}')">${t.status === "doing" ? "移回待办" : "开始"}</button></span>`
-    : "";
+    ? `<div class="ws-todo-actions"><button type="button" aria-label="${action}：${title}" onclick="moveWorkstreamTodo(${t.id}, '${doing ? "todo" : "doing"}')">${action}</button>
+        <button type="button" aria-label="关闭：${title}" onclick="closeWorkstreamTodo(${t.id})">关闭</button></div>`
+    : "—";
   return `
-    <li class="ws-item${closed ? " is-done" : ""}${t.mine ? "" : " is-others"}">
-      ${mark}
-      <div class="ws-item-body">
-        <span class="ws-item-title">${escapeHtml(t.title)}</span>
-        <small>${meta}</small>
-      </div>
-      ${actions}
-    </li>`;
+    <tr>
+      <td>${mark}</td>
+      <td><strong>${title}</strong>${t.description ? `<p>${escapeHtml(t.description)}</p>` : ""}${meta ? `<small>${escapeHtml(meta)}</small>` : ""}</td>
+      <td>${closed ? "已关闭" : doing ? "进行中" : "待办"}</td>
+      <td>${actions}</td>
+    </tr>`;
 }
 
-function renderWorkstreamTodos(d) {
+function renderWorkstreamTodoTable(todos, label) {
+  return `<table class="ws-todo-table" aria-label="${label}">
+    <thead><tr><th scope="col">重要</th><th scope="col">事项</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+    <tbody>${todos.map(renderWorkstreamTodo).join("")}</tbody>
+  </table>`;
+}
+
+function renderWorkstreamTodos(d, showClosed) {
   const todos = d.todos || [];
   const open = todos.filter((t) => t.status !== "closed");
   const closed = todos.filter((t) => t.status === "closed");
   const addForm = canUploadWorkspace() && d.status !== "done" ? `
-    <form class="ws-item-form ws-todo-add" onsubmit="addWorkstreamTodo(event, ${d.id})">
+    <form class="ws-todo-add" onsubmit="addWorkstreamTodo(event, ${d.id})">
       <input name="title" maxlength="200" required placeholder="新增 TODO（加到我的看板）" aria-label="新增 TODO">
       <button type="submit">添加</button>
     </form>` : "";
@@ -2925,8 +2983,9 @@ function renderWorkstreamTodos(d) {
   return `
     <h3>TODO <small>${open.length} 项未完成 · ${scope}</small></h3>
     ${addForm}
-    ${open.length ? `<ul class="ws-items">${open.map(renderWorkstreamTodo).join("")}</ul>` : `<p class="workstream-empty">没有未完成的 TODO。AI 整理会把需要跟进的事项加为 TODO。</p>`}
-    ${closed.length ? `<details class="ws-items-done"><summary>最近关闭 ${closed.length}</summary><ul class="ws-items">${closed.map(renderWorkstreamTodo).join("")}</ul></details>` : ""}`;
+    ${open.length ? renderWorkstreamTodoTable(open, "未完成 TODO") : `<p class="workstream-empty">没有未完成的 TODO。</p>`}
+    ${closed.length ? `<details id="ws-closed-todos" class="ws-items-done" data-workstream-id="${d.id}" ${showClosed ? "open" : ""}>
+      <summary>最近关闭 ${closed.length}</summary>${renderWorkstreamTodoTable(closed, "最近关闭的 TODO")}</details>` : ""}`;
 }
 
 async function refreshWorkstreamTodos() {
@@ -2954,6 +3013,22 @@ async function moveWorkstreamTodo(id, status) {
     await refreshWorkstreamTodos();
   } catch (error) {
     toast(error.message);
+  }
+}
+
+async function starWorkstreamTodo(id, button) {
+  const workstreamId = state.workstreamId;
+  const projectId = state.projectId;
+  button.disabled = true;
+  try {
+    await toggleTodoStar(id);
+    if (state.projectId === projectId && state.workstreamId === workstreamId) {
+      await loadWorkstreamDetail(workstreamId);
+    }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -3316,13 +3391,13 @@ function renderOverviewWorkstreams(ws) {
     return `<tr onclick="openWorkstreamFromOverview(${item.id})" class="ws-overview-row${item.parent_id ? " is-child" : ""}">
       <td data-label="工作线"><span class="ws-name-line">${item.parent_id ? `<span class="ws-branch" aria-hidden="true">└</span>` : ""}${wsHealthDot(item.health)}<strong>${escapeHtml(item.name)}</strong></span></td>
       <td data-label="最近进展">${latest ? `${escapeHtml(wsShortWeek(latest.week_key))} · ${escapeHtml(latest.snapshot.summary)}` : "—"}</td>
-      <td data-label="TODO" class="ws-overview-items">${item.todos_open ? `${item.todos_open} 项 TODO` : "—"}</td>
+      <td data-label="未完成 TODO" class="ws-overview-items">${item.todos_open || 0}</td>
     </tr>`;
   }).join("");
   return `
     <div class="panel">
       <div class="panel-head"><h2>工作线</h2><span>${items.length} 条进行中或暂停</span></div>
-      <table class="table"><tbody>${rows}</tbody></table>
+      <table class="table"><thead><tr><th scope="col">工作线</th><th scope="col">最近进展</th><th scope="col">未完成 TODO</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="row"><button onclick="switchTab('workstreams')">打开工作线</button></div>
     </div>`;
 }
