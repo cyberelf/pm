@@ -1564,8 +1564,8 @@ span.ws-tag { cursor: default; }
 .ws-stat.is-warning strong { color: var(--warning-ink); }
 .ws-stat.is-error strong { color: var(--error-ink); }
 .ws-progress { overflow-x: auto; scrollbar-width: thin; }
-.ws-progress-inner { min-width: calc(200px + var(--ws-weeks) * 24px + 140px); }
-.ws-progress-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) 140px; align-items: center; gap: 12px; border-bottom: 1px solid var(--hairline-soft); padding: 10px 8px; }
+.ws-progress-inner { min-width: calc(200px + var(--ws-weeks) * 24px + 96px); }
+.ws-progress-row { display: grid; grid-template-columns: 200px minmax(0, 1fr) 96px; align-items: center; gap: 12px; border-bottom: 1px solid var(--hairline-soft); padding: 10px 8px; }
 .ws-progress-row[data-workstream-id] { cursor: pointer; }
 .ws-progress-row[data-workstream-id]:hover { background: var(--surface-soft); }
 .ws-progress-row.is-selected { background: var(--surface-card); }
@@ -1593,12 +1593,8 @@ span.ws-tag { cursor: default; }
 .ws-target, .ws-key-target { width: 3px; height: 22px; border-radius: 2px; background: var(--ink); }
 .ws-target.is-late { background: var(--error); }
 .ws-today, .ws-key-today { position: absolute; top: -4px; bottom: -4px; width: 0; border-left: 1.5px dashed var(--accent); pointer-events: none; }
-.ws-progress-side { display: grid; gap: 4px; min-width: 0; }
-.ws-progress-side small { color: var(--muted); font-size: 12px; }
+.ws-progress-side { text-align: right; font-variant-numeric: tabular-nums; }
 .is-overdue { color: var(--error-ink); font-weight: 600; }
-.ws-items-bar { display: block; height: 6px; overflow: hidden; border-radius: 9999px; background: var(--surface-strong); }
-.ws-items-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--success); }
-.ws-items-bar.is-wide { margin: -2px 0 10px; }
 .workstream-legend .ws-seg-key { display: inline-block; width: 14px; height: 8px; margin-left: 8px; }
 .workstream-legend .ws-seg-key:first-child { margin-left: 0; }
 .workstream-legend .ws-key-milestone { display: inline-block; width: 8px; height: 8px; margin-left: 10px; transform: rotate(45deg); }

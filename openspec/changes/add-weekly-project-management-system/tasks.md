@@ -269,3 +269,4 @@ Validation (2026-11-23): All 244 unit tests and node --check passed; OpenSpec va
 ## 30. Workstream detail and TODO table
 
 - [x] 30.1 Show open TODO counts, organize workstream detail into tabs, and add a TODO table with shared importance marking (see `add-project-workstreams`)
+- [x] 30.2 Show the open TODO count as a number in the workstream progress view

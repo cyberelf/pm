@@ -2190,15 +2190,6 @@ function wsDay(value) {
   return y ? Date.UTC(y, m - 1, d) / 86400000 : null;
 }
 
-function wsItemsSide(item) {
-  const total = (item.todos_open || 0) + (item.todos_done || 0);
-  if (!total) return `<small>0 未完成</small>`;
-  const pct = Math.round(((item.todos_done || 0) / total) * 100);
-  return `
-    <span class="ws-items-bar" role="img" aria-label="TODO 完成 ${item.todos_done}/${total}"><span style="width:${pct}%"></span></span>
-    <small>${item.todos_open} 未完成</small>`;
-}
-
 function renderWorkstreamProgress(data, items) {
   const timeline = data.timeline || [];
   if (!timeline.length) return "";
@@ -2257,7 +2248,7 @@ function renderWorkstreamProgress(data, items) {
           <small>${meta || `${item.material_total} 份资料`}</small>
         </div>
         <div class="ws-progress-track">${segments}${markers.join("")}${todayLine}</div>
-        <div class="ws-progress-side">${wsItemsSide(item)}</div>
+        <div class="ws-progress-side">${item.todos_open || 0}</div>
       </div>`;
   }).join("");
   return `
@@ -2266,7 +2257,7 @@ function renderWorkstreamProgress(data, items) {
         <div class="ws-progress-row ws-progress-head">
           <div class="ws-progress-name">工作线</div>
           <div class="ws-progress-track ws-progress-scale">${scale}${todayLine}</div>
-          <div class="ws-progress-side">TODO</div>
+          <div class="ws-progress-side">未完成 TODO</div>
         </div>
         ${rows}
       </div>

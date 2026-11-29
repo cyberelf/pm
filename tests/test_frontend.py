@@ -1659,7 +1659,7 @@ globalThis.fetch = async (path, options) => {
     if (!html.includes(needle)) throw new Error(`matrix missing ${needle}`);
   }
 
-  // progress view: one lane segment per timeline week, markers placed by date, item progress
+  // progress view: one lane segment per timeline week, markers placed by date, open TODO counts
   Object.assign(state.workspace.workstreams, {
     today: "2026-11-24",
     timeline: [
@@ -1675,10 +1675,12 @@ globalThis.fetch = async (path, options) => {
   renderWorkstreams(state.workspace);
   const lanes = document.getElementById("ws-board").innerHTML;
   for (const needle of ['ws-seg is-advanced"', "is-pending is-current", 'ws-seg is-future"', "里程碑：实车测试（2026-11-30）",
-                        'ws-target" style="left:75.00%"', 'class="ws-today" style="left:28.57%"', "width:33%", "2 未完成", "未完成 TODO",
+                        'ws-target" style="left:75.00%"', 'class="ws-today" style="left:28.57%"', 'class="ws-progress-side">未完成 TODO</div>',
+                        'class="ws-progress-side">2</div>', 'class="ws-progress-side">0</div>',
                         "本周有进展"]) {
     if (!lanes.includes(needle)) throw new Error(`progress view missing ${needle}`);
   }
+  if (lanes.includes("ws-items-bar")) throw new Error("TODO count should have no completion bar");
   if (lanes.includes("ws-matrix")) throw new Error("progress view should not render the matrix");
   const [linked, unassigned] = state.workspace.materials;
   if (!materialMatchesWorkstream(linked, 12) || materialMatchesWorkstream(unassigned, 11) || !materialMatchesWorkstream(unassigned, "none")) {
