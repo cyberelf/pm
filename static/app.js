@@ -29,7 +29,9 @@ const state = {
   workspace: null,
   todos: [],
   todoEditorId: null,
+  todoEditorSaving: false,
   todoClosedExpanded: false,
+  todoShowAi: true,
   pendingReportProjectId: null,
   pendingDeleteTodoId: null,
   pendingDeleteUserId: null,
@@ -568,8 +570,9 @@ function renderTodoBoard() {
     { status: "closed", title: "已关闭" },
   ];
   const savedScrollLeft = board.scrollLeft;
+  const visibleTodos = state.todoShowAi ? state.todos : state.todos.filter((todo) => todo.source !== "auto");
   board.innerHTML = columns.map((column) => {
-    const items = state.todos.filter((todo) => todo.status === column.status);
+    const items = visibleTodos.filter((todo) => todo.status === column.status);
     return `
       <section class="todo-column todo-column-${column.status}" data-lane="${column.status}">
         <div class="todo-column-head"><h2>${column.title}</h2><span>${items.length}</span></div>
@@ -588,6 +591,16 @@ function renderTodoBoard() {
     board.scrollLeft = Math.round(savedScrollLeft / pageWidth) * pageWidth;
     syncTodoBoardDots(board);
   }
+}
+
+async function toggleTodoAi(input) {
+  onTodoDragCancel();
+  state.todoShowAi = input.checked;
+  if (state.todoEditorId !== null) {
+    await saveTodoEditor(String(state.todoEditorId)).catch((error) => toast(error.message));
+    return;
+  }
+  renderTodoBoard();
 }
 
 function ensureTodoBoardDots(board) {
@@ -850,6 +863,20 @@ function commitTodoDragDrop() {
     lanes[column.dataset.lane] = [...column.querySelectorAll(".todo-card[data-todo-id]")]
       .map((el) => Number(el.dataset.todoId));
   });
+  if (!state.todoShowAi) {
+    // Refill the visible slots in each lane, keeping hidden cards in the order.
+    const visibleIds = new Set(Object.values(lanes).flat());
+    for (const [lane, ids] of Object.entries(lanes)) {
+      const order = [];
+      let index = 0;
+      for (const todo of state.todos) {
+        if (todo.status !== lane) continue;
+        if (!visibleIds.has(todo.id)) order.push(todo.id);
+        else if (index < ids.length) order.push(ids[index++]);
+      }
+      lanes[lane] = order.concat(ids.slice(index));
+    }
+  }
   const byId = new Map(state.todos.map((todo) => [todo.id, todo]));
   const seen = new Set();
   const next = [];
@@ -1010,7 +1037,7 @@ function finishTodoEdit(event, id) {
 }
 
 async function saveTodoEditor(rawId) {
-  if (String(state.todoEditorId) !== String(rawId)) return;
+  if (state.todoEditorSaving || String(state.todoEditorId) !== String(rawId)) return;
   const title = $(`todo-editor-title-${rawId}`)?.value.trim() || "";
   const description = $(`todo-editor-description-${rawId}`)?.value || "";
   if (!title) {
@@ -1034,10 +1061,15 @@ async function saveTodoEditor(rawId) {
   }
   const payload = { title, description };
   if (todo) payload.status = todo.status;
-  const data = await api(path, { method, body: JSON.stringify(payload) });
-  state.todoEditorId = null;
-  updateTodos(data);
-  toast(rawId === "draft" ? "TODO 已创建" : "TODO 已自动保存");
+  state.todoEditorSaving = true;
+  try {
+    const data = await api(path, { method, body: JSON.stringify(payload) });
+    state.todoEditorId = null;
+    updateTodos(data);
+    toast(rawId === "draft" ? "TODO 已创建" : "TODO 已自动保存");
+  } finally {
+    state.todoEditorSaving = false;
+  }
 }
 
 async function moveTodo(id, status) {

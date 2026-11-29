@@ -115,6 +115,7 @@
 - [x] 11.12 Replace native report-generation confirmation with an application-styled message box
 - [x] 11.13 Restyle the workspace switch as a borderless soft-shadow paper curl and apply blue/green/gray board column themes
 - [x] 11.14 Update regressions, restart the local service, and verify live assets and routes
+- [x] 11.15 Add a default-on switch for unedited AI-generated TODOs and preserve hidden card order during drag and drop
 
 ## 10. Workspace navigation restructure
 

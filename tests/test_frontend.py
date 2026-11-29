@@ -755,9 +755,13 @@ globalThis.requestAnimationFrame = (callback) => callback();
     { id: 2, title: "今天完成的", status: "closed", starred: 0, description: "", close_reason_html: "收工", closed_at: now.toISOString(), updated_at: daysAgo(0) },
     { id: 3, title: "旧卡片甲", status: "closed", starred: 1, description: "", close_reason_html: "早", closed_at: daysAgo(3), updated_at: daysAgo(3) },
     { id: 4, title: "旧卡片乙", status: "closed", starred: 0, description: "", close_reason_html: "早", closed_at: daysAgo(5), updated_at: daysAgo(5) },
-    { id: 5, title: "旧卡片丙", status: "closed", starred: 0, description: "", close_reason_html: "早", closed_at: daysAgo(6), updated_at: daysAgo(6) },
+    { id: 5, title: "旧卡片丙", status: "closed", source: "auto", starred: 0, description: "", close_reason_html: "早", closed_at: daysAgo(6), updated_at: daysAgo(6) },
+    { id: 6, title: "AI 待办卡片", status: "todo", source: "auto", description: "" },
+    { id: 7, title: "AI 进行中卡片", status: "doing", source: "auto" },
+    { id: 8, title: "未修改的 AI 待办", status: "todo", source: "auto" },
   ];
   renderTodoBoard();
+  if (!board.innerHTML.includes('data-todo-id="6"')) throw new Error("AI TODOs should be visible by default");
   if (!board.innerHTML.includes("今天完成的")) throw new Error("today closed card should stay visible");
   if (!board.innerHTML.includes("折叠了 3 条更早完成")) throw new Error("fold bar missing");
   if (board.innerHTML.includes("旧卡片甲")) throw new Error("older closed card should be folded");
@@ -778,6 +782,40 @@ globalThis.requestAnimationFrame = (callback) => callback();
   toggleTodoClosedExpand(); // 再点收起，更早完成的重新隐藏
   if (board.innerHTML.includes("旧卡片甲") || !board.innerHTML.includes("折叠了 3 条更早完成")) {
     throw new Error("collapse should hide older cards again");
+  }
+
+  beginTodoEdit(6);
+  $("todo-editor-title-6").value = "人工修改的 AI 待办";
+  let saveCalls = 0;
+  api = async (path, options) => {
+    saveCalls++;
+    const { title } = JSON.parse(options.body);
+    if (path !== "/api/todos/6" || title !== "人工修改的 AI 待办") {
+      throw new Error("toggle lost the edited title");
+    }
+    return { todos: state.todos.map((todo) => todo.id === 6 ? { ...todo, title, source: "manual" } : todo) };
+  };
+  toast = () => {};
+  const saving = toggleTodoAi({ checked: false });
+  if (!board.innerHTML.includes('data-todo-editor="6"')) throw new Error("toggle replaced a pending editor");
+  await saveTodoEditor("6");
+  await saving;
+  if (saveCalls !== 1) throw new Error("switch and focus-out should share a single save");
+  if (!board.innerHTML.includes("人工修改的 AI 待办")) throw new Error("edited AI TODO should remain visible");
+  if (board.innerHTML.includes('data-todo-id="8"') || !board.innerHTML.includes("<h2>待办</h2><span>1</span>")) {
+    throw new Error("unedited pending AI TODO should be hidden and excluded from the count");
+  }
+  if (!board.innerHTML.includes("折叠了 2 条更早完成") || !board.innerHTML.includes("<h2>已关闭</h2><span>3</span>")) {
+    throw new Error("hidden AI TODO was counted in the closed lane");
+  }
+  if (board.innerHTML.includes('data-todo-id="7"') || !board.innerHTML.includes('data-todo-id="1"')) {
+    throw new Error("in-progress filter should keep only non-AI cards");
+  }
+  toggleTodoClosedExpand();
+  if (board.innerHTML.includes("旧卡片丙")) throw new Error("expanding the closed lane should keep AI cards hidden");
+  toggleTodoAi({ checked: true });
+  if (!board.innerHTML.includes("旧卡片丙") || !board.innerHTML.includes('data-todo-id="7"')) {
+    throw new Error("turning the AI switch on did not restore the cards");
   }
 })().catch((error) => {
   console.error(error);
@@ -952,10 +990,13 @@ const fire = (type, event) => {
   toast = () => {};
   state.todos = [
     { id: 1, title: "A", status: "todo", position: 0 },
-    { id: 2, title: "B", status: "todo", position: 1 },
+    { id: 5, title: "Hidden AI A", status: "todo", source: "auto", position: 1 },
+    { id: 2, title: "B", status: "todo", position: 2 },
     { id: 3, title: "C", status: "doing", position: 0 },
+    { id: 6, title: "Hidden AI B", status: "doing", source: "auto", position: 1 },
     { id: 4, title: "D", status: "closed", position: 0 },
   ];
+  state.todoShowAi = false;
   setupTodoBoardDrag();
 
   // 桌面鼠标：按住待办卡片 A 向下移动即抬起
@@ -980,10 +1021,10 @@ const fire = (type, event) => {
     throw new Error(`expected reorder POST, got ${JSON.stringify(fetchCalls)}`);
   }
   const lanes = JSON.parse(fetchCalls[0].options.body).lanes;
-  if (JSON.stringify(lanes) !== JSON.stringify({ todo: [2], doing: [3, 1], closed: [4] })) {
+  if (JSON.stringify(lanes) !== JSON.stringify({ todo: [2, 5], doing: [3, 6, 1], closed: [4] })) {
     throw new Error(`unexpected lanes payload: ${JSON.stringify(lanes)}`);
   }
-  if (JSON.stringify(state.todos.map((t) => t.id)) !== "[2,3,1,4]") {
+  if (JSON.stringify(state.todos.map((t) => t.id)) !== "[2,5,3,6,1,4]") {
     throw new Error(`optimistic state wrong: ${JSON.stringify(state.todos.map((t) => t.id))}`);
   }
   if (todoDrag.active) throw new Error("drag state leaked after drop");

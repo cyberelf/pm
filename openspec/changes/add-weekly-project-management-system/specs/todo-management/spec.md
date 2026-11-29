@@ -15,6 +15,12 @@ The system SHALL provide a workspace-level personal TODO board separate from pro
 - **WHEN** the TODO board is visible
 - **THEN** the pending, in-progress, and closed columns are rendered together without requiring another view selection
 
+#### Scenario: Filter unedited AI-generated TODOs
+- **WHEN** the user turns off the board's default-on AI TODO switch
+- **THEN** cards still marked as AI-generated are excluded from all three columns and their counts
+- **AND** TODOs created manually or with a manually edited title or description remain eligible for display
+- **AND** turning the switch back on restores AI-generated cards to the board's normal display and ordering rules
+
 #### Scenario: Switch workspace like book pages
 - **WHEN** the user changes between TODO and weekly reports
 - **THEN** a standalone top-right folded-corner control changes the application mode and the two modes have clearly different visual surfaces
