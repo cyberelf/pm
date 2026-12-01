@@ -783,6 +783,7 @@ body.todo-drag-in-progress { cursor: grabbing; user-select: none; -webkit-user-s
 .metric strong { display: block; margin-top: 18px; color: var(--ink); font-family: var(--display-font); font-size: 28px; font-weight: 600; line-height: 1.1; letter-spacing: -0.5px; overflow-wrap: anywhere; }
 .metric small { display: block; margin-top: 8px; color: var(--muted-soft); font-size: 12px; overflow-wrap: anywhere; }
 
+.overview-plan > p { overflow-wrap: anywhere; }
 .overview-report-summary { display: grid; gap: 8px; }
 .overview-report-summary > span { color: var(--muted); font-size: 12px; font-weight: 500; }
 .overview-report-summary p {
@@ -825,6 +826,7 @@ body.todo-drag-in-progress { cursor: grabbing; user-select: none; -webkit-user-s
   background: transparent;
   font-size: 13px;
 }
+.overview-plan .table { min-width: 0; }
 .table thead { min-width: 620px; }
 .table th, .table td {
   min-width: 0;

@@ -2070,7 +2070,7 @@ function renderOverview(ws) {
       <div class="metric"><span>资料源</span><strong>${ws.materials.length + ws.repos.length}</strong><small>资料 + 仓库</small></div>
     </div>
     <div class="grid-2">
-      <div class="panel">
+      <div class="panel overview-plan">
         <div class="panel-head"><h2>当前计划</h2><span>计划基线</span></div>
         <p>${escapeHtml(ws.plan.objectives || "暂无目标。")}</p>
         <table class="table"><tbody>${ws.plan.milestones.map(rowItem).join("") || "<tr><td>暂无里程碑。</td></tr>"}</tbody></table>
