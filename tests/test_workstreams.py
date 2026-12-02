@@ -399,6 +399,55 @@ class WorkstreamTest(unittest.TestCase):
         status = dict(self.conn.execute("SELECT id, status FROM todos").fetchall())
         self.assertEqual(status, {todos[0]["id"]: "todo", todos[1]["id"]: "closed"})
 
+    def test_assign_workstream_todos_to_members(self):
+        from reports_app.members import add_member, remove_member
+        from reports_app.workstreams import add_agent_todos, assign_workstream_todo
+
+        outsider = auth.create_user(self.conn, "outsider", "secret1")
+        writer = add_member(self.conn, self.project, {"user_id": self.writer})
+        typed = add_member(self.conn, self.project, {"name": "高鹏"})
+        no_access = add_member(self.conn, self.project, {"user_id": outsider})
+        foreign = add_member(self.conn, self.other, {"name": "外部"})
+        ws = create_workstream(self.conn, self.project, {"name": "东风交付"})
+        todo = self.link_todo(self.owner["id"], ws, "确认实车排期")
+        owner_id = self.owner["id"]
+        view = lambda viewer: {t["id"]: t for t in workstream_detail(self.conn, self.project, ws, self.tz, viewer)["todos"]}
+        board = lambda user_id: self.conn.execute("SELECT user_id FROM todos WHERE id = ?", (todo,)).fetchone()[0] == user_id
+
+        # a member account that can open the project gets the TODO on their own board
+        self.assertEqual(assign_workstream_todo(self.conn, self.project, ws, todo, writer, owner_id), self.writer)
+        self.assertTrue(board(self.writer))
+        self.assertEqual((view(self.writer)[todo]["mine"], view(self.writer)[todo]["assignee_name"]), (True, "writer"))
+        self.assertEqual(view(owner_id)[todo]["assignee_member_id"], writer)
+        self.assertEqual(todo_rows(self.conn, self.writer)[0]["workstreams"]["primary"]["id"], ws)
+        self.assertIsNone(todo_rows(self.conn, self.writer)[0]["assignee_name"])  # their own board: no label
+        # a free-text member stays on the assigner's board, recorded as assignee
+        assign_workstream_todo(self.conn, self.project, ws, todo, typed, self.writer)
+        self.assertTrue(board(self.writer))
+        self.assertEqual(todo_rows(self.conn, self.writer)[0]["assignee_name"], "高鹏")
+        self.assertEqual(view(owner_id)[todo]["assignee_name"], "高鹏")
+        # an account without project access is treated the same way; the owner reassigning takes it over
+        assign_workstream_todo(self.conn, self.project, ws, todo, no_access, owner_id)
+        self.assertTrue(board(owner_id))
+        self.assertEqual(view(owner_id)[todo]["assignee_name"], "outsider")
+        # only the TODO's own account or the project owner may assign; members come from this project
+        with self.assertRaises(ValidationError):
+            assign_workstream_todo(self.conn, self.project, ws, todo, writer, self.writer)
+        with self.assertRaises(ValidationError):
+            assign_workstream_todo(self.conn, self.project, ws, todo, foreign, owner_id)
+        # removing the member clears the assignee
+        remove_member(self.conn, self.project, no_access)
+        self.assertIsNone(self.conn.execute("SELECT assignee_member_id FROM todos WHERE id = ?", (todo,)).fetchone()[0])
+        close_todo(self.conn, todo, {}, owner_id)
+        with self.assertRaises(ValidationError):
+            assign_workstream_todo(self.conn, self.project, ws, todo, writer, owner_id)
+
+        # AI 整理 follow-ups carry the 负责人 as assignee, also when it has no account
+        update_workstream(self.conn, self.project, ws, {"owner_member_id": typed})
+        add_agent_todos(self.conn, ws, ["提交安全报告"])
+        row = self.conn.execute("SELECT user_id, assignee_member_id FROM todos WHERE title = '提交安全报告'").fetchone()
+        self.assertEqual(tuple(row), (owner_id, typed))
+
     def test_legacy_tracking_items_migrate_to_todos(self):
         from reports_app.db import migrate_schema
 
@@ -783,6 +832,22 @@ class WorkstreamTest(unittest.TestCase):
         self.assertEqual(call("writer", "PUT", f"{members}/{member_id}", {"user_id": None})[0], 403)
         self.assertEqual(call("owner", "DELETE", f"{members}/999999")[0], 404)
         self.assertEqual(call("outsider", "GET", members)[0], 404)
+
+        # TODOs created in a workstream can go straight to a member; reassigning needs upload access
+        reader_member = call("owner", "POST", members, {"user_id": self.reader})[1]["id"]
+        assign_ws = create_workstream(self.conn, self.project, {"name": "分配测试"})
+        self.conn.commit()
+        status, data = call("owner", "POST", "/api/todos", {"title": "交给 reader", "workstream_id": assign_ws, "assignee_member_id": reader_member})
+        self.assertEqual((status, [t["id"] for t in data["todos"]]), (201, []))
+        assigned = data["id"]
+        assign_path = f"/api/projects/{self.project}/workstreams/{assign_ws}/todos/{assigned}/assignee"
+        self.assertEqual(call("reader", "PUT", assign_path, {"member_id": None})[0], 403)
+        status, detail = call("owner", "PUT", assign_path, {"member_id": member_id})  # 高鹏 is linked to writer
+        self.assertEqual((status, detail["todos"][0]["assignee_name"], detail["todos"][0]["mine"]), (200, "高鹏", False))
+        self.assertEqual([t["id"] for t in call("writer", "GET", "/api/todos")[1]["todos"]], [assigned])
+        call("owner", "DELETE", f"{members}/{reader_member}")
+        delete_workstream(self.conn, self.project, assign_ws)
+        self.conn.commit()
 
         base = f"/api/projects/{self.project}/workstreams"
         self.assertEqual(call("reader", "POST", base, {"name": "x"})[0], 403)

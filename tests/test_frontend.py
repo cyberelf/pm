@@ -1723,10 +1723,13 @@ globalThis.fetch = async (path, options) => {
     id: 11, projectId: 3, name: "东风交付", health: "at risk", current_week: "2026-W48", snapshots: [], materials: [], milestones: [],
     todos: [
       { id: 7, title: "确认实车排期", description: "核对 <日期>", status: "doing", source: "auto", mine: true, username: "darren" },
-      { id: 9, title: "提交安全报告", status: "todo", source: "manual", starred: 1, mine: false, username: "writer" },
-      { id: 8, title: "签署确认单", status: "closed", source: "manual", mine: true, username: "darren", closed_at: "2026-11-23T10:00:00+00:00" },
+      { id: 9, title: "提交安全报告", status: "todo", source: "manual", starred: 1, mine: false, username: "writer",
+        assignee_member_id: 21, assignee_name: "writer" },
+      { id: 8, title: "签署确认单", status: "closed", source: "manual", mine: true, username: "darren", assignee_name: "高鹏",
+        closed_at: "2026-11-23T10:00:00+00:00" },
     ],
   };
+  state.workspace.members = [{ id: 21, name: "writer" }, { id: 22, name: "高鹏" }];
   renderWorkstreamDetail();
   const overview = document.getElementById("workstream-detail").innerHTML;
   if (!overview.includes("未完成 TODO</h3>") || !overview.includes(">2 项</button>") || overview.includes("确认实车排期")) {
@@ -1737,9 +1740,12 @@ globalThis.fetch = async (path, options) => {
   const detail = document.getElementById("workstream-detail").innerHTML;
   for (const needle of ["TODO <small>2 项未完成 · 含成员的 TODO", "AI 整理", "进行中", "writer", "最近关闭 1", "closeWorkstreamTodo(7)",
                         "moveWorkstreamTodo(7, 'todo')", "addWorkstreamTodo(event, 11)", '<table class="ws-todo-table"',
-                        "核对 &lt;日期&gt;", "starWorkstreamTodo(7, this)", 'role="img" aria-label="重要"']) {
+                        "核对 &lt;日期&gt;", "starWorkstreamTodo(7, this)", 'role="img" aria-label="重要"',
+                        '<th scope="col">负责人</th>', "assignWorkstreamTodo(7, this)", "assignWorkstreamTodo(9, this)",
+                        '<option value="21" selected>writer</option>', '<select name="assignee" aria-label="分配给">', "<td>高鹏</td>"]) {
     if (!detail.includes(needle)) throw new Error(`detail missing ${needle}`);
   }
+  if (detail.includes("assignWorkstreamTodo(8, this)")) throw new Error("closed TODOs cannot be reassigned");
   if (detail.includes("closeWorkstreamTodo(9)") || detail.includes("starWorkstreamTodo(9, this)")) throw new Error("members' TODOs are read-only");
   if (detail.includes("过去的周已锁定")) throw new Error("the weekly timeline should have its own tab");
   switchWorkstreamDetailSection("progress");
@@ -1756,10 +1762,16 @@ globalThis.fetch = async (path, options) => {
     throw new Error("workstream stars should reuse the board endpoint and refresh the detail");
   }
   loadWorkstreamDetail = originalLoadDetail;
-  await addWorkstreamTodo({ preventDefault() {}, target: { elements: { title: { value: "确认场地" } } } }, 11);
+  await addWorkstreamTodo({ preventDefault() {}, target: { elements: { title: { value: "确认场地" }, assignee: { value: "22" } } } }, 11);
   const added = fetchCalls.find((c) => c.path === "/api/todos" && c.options.method === "POST");
-  if (!added || JSON.stringify(JSON.parse(added.options.body)) !== JSON.stringify({ title: "确认场地", workstream_id: 11 })) {
+  if (!added || JSON.stringify(JSON.parse(added.options.body)) !== JSON.stringify({ title: "确认场地", workstream_id: 11, assignee_member_id: 22 })) {
     throw new Error(`unexpected TODO create ${added && added.options.body}`);
+  }
+  await assignWorkstreamTodo(9, { value: "", disabled: false });
+  const assigned = fetchCalls.at(-1);
+  if (assigned.path !== "/api/projects/3/workstreams/11/todos/9/assignee" || assigned.options.method !== "PUT"
+      || JSON.stringify(JSON.parse(assigned.options.body)) !== JSON.stringify({ member_id: null })) {
+    throw new Error(`unexpected TODO assignment ${assigned.path} ${assigned.options.body}`);
   }
 
   // 子工作线: nested lanes with a fold toggle, parent filters include children, sibling-only moves

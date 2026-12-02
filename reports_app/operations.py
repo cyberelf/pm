@@ -656,7 +656,7 @@ def workstream_show(ctx, workstream, project):
         item["snapshots"] = item["snapshots"][:26]
     item["todos_text"] = "\n".join(
         f"[{'x' if t['status'] == 'closed' else ' '}] #{t['id']} {t['title']}"
-        + (" (AI)" if t["source"] == "auto" else "") + ("" if t["mine"] else f" @{t['username']}")
+        + (" (AI)" if t["source"] == "auto" else "") + ("" if t["mine"] and t["assignee_name"] in (t["username"], None) else f" @{t['assignee_name'] or t['username']}")
         for t in item["todos"]
     )
     item["children_text"] = "\n".join(

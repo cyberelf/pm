@@ -27,9 +27,12 @@ def todo_rows(conn, user_id):
     rows = []
     for row in conn.execute(
             """
-            SELECT todos.*, projects.name AS project_name
+            SELECT todos.*, projects.name AS project_name,
+                   -- a member other than the board's own account the TODO was handed to
+                   CASE WHEN am.user_id IS NULL OR am.user_id != todos.user_id THEN am.name END AS assignee_name
             FROM todos
             LEFT JOIN projects ON projects.id = todos.project_id
+            LEFT JOIN project_members am ON am.id = todos.assignee_member_id
             WHERE todos.user_id = ?
             ORDER BY CASE todos.status WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 ELSE 2 END,
                      todos.starred DESC, todos.position ASC, todos.updated_at DESC, todos.id DESC

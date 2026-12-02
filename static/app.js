@@ -978,7 +978,7 @@ function renderTodoCard(todo) {
         ${todo.close_reason ? `<div class="todo-close-reason"><span>关闭原因</span><div class="todo-markdown">${todo.close_reason_html}</div></div>` : ""}
         ${todo.project_name ? `<span class="todo-project">${escapeHtml(todo.project_name)}</span>` : ""}
       ` : ""}
-      <div class="todo-card-meta"><span>更新于 ${escapeHtml(formatChinaTime(todo.updated_at))}</span>${todo.source === "auto" ? `<span class="todo-source" title="AI 整理从工作线资料中提取，编辑后不再被 AI 自动关闭">AI 整理</span>` : ""}${todoWorkstreamTag(todo)}</div>
+      <div class="todo-card-meta"><span>更新于 ${escapeHtml(formatChinaTime(todo.updated_at))}</span>${todo.source === "auto" ? `<span class="todo-source" title="AI 整理从工作线资料中提取，编辑后不再被 AI 自动关闭">AI 整理</span>` : ""}${todo.assignee_name ? `<span class="todo-assignee" title="负责人">负责人 ${escapeHtml(todo.assignee_name)}</span>` : ""}${todoWorkstreamTag(todo)}</div>
       ${(openActions || archive || remove) ? `<div class="todo-card-actions">${openActions}${archive}${remove}</div>` : ""}
     </article>
   `;
@@ -2924,7 +2924,24 @@ function deleteWorkstreamMilestone(workstreamId, id) {
 }
 
 // follow-ups are TODOs linked to the line: the viewer's own (editable on
-// their board), plus the members' ones read-only for the project owner
+// their board), plus the members' ones read-only for the project owner.
+// Either may hand an open TODO to a 项目组成员 (a member account gets it on
+// their board).
+function canAssignWorkstreamTodo(t) {
+  return t.status !== "closed" && (t.mine || isProjectOwner()) && canUploadWorkspace();
+}
+
+function workstreamMemberOptions(selected, emptyLabel) {
+  return `<option value="">${emptyLabel}</option>${projectMembers().map((m) =>
+    `<option value="${m.id}"${m.id === selected ? " selected" : ""}>${escapeHtml(m.name)}</option>`).join("")}`;
+}
+
+function renderWorkstreamTodoAssignee(t, title) {
+  if (!canAssignWorkstreamTodo(t) || !projectMembers().length) return escapeHtml(t.assignee_name || "—");
+  return `<select class="ws-todo-assignee" aria-label="负责人：${title}" onchange="assignWorkstreamTodo(${t.id}, this)">
+    ${workstreamMemberOptions(t.assignee_member_id, "未分配")}</select>`;
+}
+
 function renderWorkstreamTodo(t) {
   const closed = t.status === "closed";
   const doing = t.status === "doing";
@@ -2933,7 +2950,6 @@ function renderWorkstreamTodo(t) {
   const meta = [
     closed && t.closed_at ? `关闭于 ${formatChinaTime(t.closed_at)}` : "",
     t.source === "auto" ? "AI 整理" : "",
-    t.mine ? "" : t.username,
   ].filter(Boolean).join(" · ");
   const starred = !!t.starred;
   const starLabel = starred ? "取消重要标记" : "标为重要";
@@ -2949,6 +2965,7 @@ function renderWorkstreamTodo(t) {
     <tr>
       <td>${mark}</td>
       <td><strong>${title}</strong>${t.description ? `<p>${escapeHtml(t.description)}</p>` : ""}${meta ? `<small>${escapeHtml(meta)}</small>` : ""}</td>
+      <td>${renderWorkstreamTodoAssignee(t, title)}</td>
       <td>${closed ? "已关闭" : doing ? "进行中" : "待办"}</td>
       <td>${actions}</td>
     </tr>`;
@@ -2956,7 +2973,7 @@ function renderWorkstreamTodo(t) {
 
 function renderWorkstreamTodoTable(todos, label) {
   return `<table class="ws-todo-table" aria-label="${label}">
-    <thead><tr><th scope="col">重要</th><th scope="col">事项</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+    <thead><tr><th scope="col">重要</th><th scope="col">事项</th><th scope="col">负责人</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
     <tbody>${todos.map(renderWorkstreamTodo).join("")}</tbody>
   </table>`;
 }
@@ -2967,7 +2984,8 @@ function renderWorkstreamTodos(d, showClosed) {
   const closed = todos.filter((t) => t.status === "closed");
   const addForm = canUploadWorkspace() && d.status !== "done" ? `
     <form class="ws-todo-add" onsubmit="addWorkstreamTodo(event, ${d.id})">
-      <input name="title" maxlength="200" required placeholder="新增 TODO（加到我的看板）" aria-label="新增 TODO">
+      <input name="title" maxlength="200" required placeholder="新增 TODO" aria-label="新增 TODO">
+      ${projectMembers().length ? `<select name="assignee" aria-label="分配给">${workstreamMemberOptions(null, "我的看板")}</select>` : ""}
       <button type="submit">添加</button>
     </form>` : "";
   const scope = isProjectOwner() ? "含成员的 TODO" : "我的 TODO";
@@ -2987,15 +3005,31 @@ async function refreshWorkstreamTodos() {
 
 async function addWorkstreamTodo(event, workstreamId) {
   event.preventDefault();
-  const title = event.target.elements.title.value.trim();
+  const { title: titleInput, assignee } = event.target.elements;
+  const title = titleInput.value.trim();
   if (!title) return;
+  const memberId = assignee ? Number(assignee.value) || null : null;
+  const member = projectMembers().find((m) => m.id === memberId);
   try {
-    updateTodos(await api("/api/todos", { method: "POST", body: JSON.stringify({ title, workstream_id: workstreamId }) }));
+    updateTodos(await api("/api/todos", {
+      method: "POST",
+      body: JSON.stringify({ title, workstream_id: workstreamId, assignee_member_id: memberId }),
+    }));
     await refreshWorkstreamTodos();
-    toast("TODO 已添加到我的看板");
+    toast(member ? `TODO 已分配给 ${member.name}` : "TODO 已添加到我的看板");
   } catch (error) {
     toast(error.message);
   }
+}
+
+async function assignWorkstreamTodo(id, select) {
+  const memberId = Number(select.value) || null;
+  const member = projectMembers().find((m) => m.id === memberId);
+  select.disabled = true;
+  await workstreamSubRequest(state.workstreamId, "todos", `/${id}/assignee`,
+    { method: "PUT", body: JSON.stringify({ member_id: memberId }) },
+    member ? `已分配给 ${member.name}` : "已取消分配");
+  select.disabled = false;
 }
 
 async function moveWorkstreamTodo(id, status) {

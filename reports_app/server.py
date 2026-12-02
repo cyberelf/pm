@@ -132,6 +132,7 @@ from .timeutil import current_week_key, iso_now, week_bounds
 from .timeutil import get_zone, parse_iso
 from .todos import close_todo, create_todo, delete_todo, reorder_todos, todo_rows, toggle_todo_star, update_todo
 from .workstreams import (
+    assign_workstream_todo,
     create_workstream,
     delete_workstream,
     get_workstream,
@@ -805,6 +806,14 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get("workstream_id"):
                     # created from a workstream's TODO list: link it there in the same transaction
                     set_todo_links(conn, user_id, todo_id, payload["workstream_id"])
+                    if payload.get("assignee_member_id"):
+                        workstream = conn.execute(
+                            "SELECT project_id FROM workstreams WHERE id = ?", (int(payload["workstream_id"]),)
+                        ).fetchone()
+                        assign_workstream_todo(
+                            conn, workstream["project_id"], int(payload["workstream_id"]), todo_id,
+                            payload["assignee_member_id"], user_id,
+                        )
                 conn.commit()
                 self.json({"id": todo_id, "todos": todo_rows(conn, user_id)}, HTTPStatus.CREATED)
                 return
@@ -1492,6 +1501,14 @@ class Handler(BaseHTTPRequestHandler):
             if tail[1:] == ["snapshots"] and method == "PUT":
                 require_role(role, "write")
                 save_manual_snapshot(conn, project_id, workstream_id, self.body_json())
+                conn.commit()
+                self.json(workstream_detail(conn, project_id, workstream_id, timezone, user_id))
+                return True
+            if len(tail) == 4 and tail[1] == "todos" and tail[2].isdigit() and tail[3] == "assignee" and method == "PUT":
+                require_role(role, "upload")
+                assign_workstream_todo(
+                    conn, project_id, workstream_id, int(tail[2]), self.body_json().get("member_id"), user_id
+                )
                 conn.commit()
                 self.json(workstream_detail(conn, project_id, workstream_id, timezone, user_id))
                 return True

@@ -510,6 +510,11 @@ def migrate_schema(conn):
     if "source" not in table_columns["todos"]:
         # 'auto' marks an AI 整理 follow-up nobody has edited; only those may be closed by the agent
         conn.execute("ALTER TABLE todos ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+    if "assignee_member_id" not in table_columns["todos"]:
+        # 工作线 TODO assigned to a 项目组成员; an account member also owns the board row (user_id)
+        conn.execute(
+            "ALTER TABLE todos ADD COLUMN assignee_member_id INTEGER REFERENCES project_members(id) ON DELETE SET NULL"
+        )
     share_columns = {row["name"] for row in conn.execute("PRAGMA table_info(project_shares)")}
     if "last_accessed_at" not in share_columns:
         conn.execute("ALTER TABLE project_shares ADD COLUMN last_accessed_at TEXT NOT NULL DEFAULT ''")

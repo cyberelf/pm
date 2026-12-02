@@ -133,6 +133,21 @@ The system SHALL keep a workstream's follow-ups as ordinary TODOs linked to it (
 - **WHEN** a member links one of their TODOs to a workstream
 - **THEN** the project owner sees it read-only in the workstream view while other members do not
 
+### Requirement: Assign workstream TODOs to team members
+The system SHALL let the TODO's own account or the project owner, with upload access, assign an open workstream TODO to one of the project's members (项目组成员) or clear the assignment, from the workstream's TODO table and when adding a TODO there. Assigning SHALL NOT count as a content edit, closed TODOs SHALL NOT be reassigned, and removing a member SHALL clear its assignments.
+
+#### Scenario: Hand a TODO to a member account
+- **WHEN** a viewer assigns a workstream TODO to a member whose enabled account can open the project
+- **THEN** the TODO moves to that account's TODO board with its workstream link and the table shows the member as 负责人
+
+#### Scenario: Assign a member without an account
+- **WHEN** a viewer assigns a workstream TODO to a free-text member or an account without access
+- **THEN** the TODO moves to the assigner's board, and both the workstream table and the board card show the member's name
+
+#### Scenario: AI follow-ups carry the 负责人
+- **WHEN** 「AI 整理」 adds a follow-up TODO to a workstream with a 负责人
+- **THEN** the TODO's assignee is that member
+
 ### Requirement: Visual progress view
 The 工作线 tab SHALL offer a progress view, the default, next to the week matrix: a summary of workstream health counts, current-week progress and open linked TODOs, and one lane per workstream covering the last eight weeks plus the future weeks up to the latest target or milestone date (at least 4, at most 26), with past weeks colored by snapshot status, milestone and target markers placed by date, a today line, and a numeric count of linked open TODOs the viewer may see.
 

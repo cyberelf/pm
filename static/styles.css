@@ -599,6 +599,7 @@ body.todo-drag-in-progress { cursor: grabbing; user-select: none; -webkit-user-s
 .todo-close-reason span { color: var(--muted); font-size: 11px; font-weight: 600; }
 .todo-project { width: fit-content; border-radius: 9999px; background: var(--success-soft); padding: 4px 10px; color: var(--success-ink); font-size: 12px; font-weight: 500; }
 .todo-card-meta { color: var(--muted-soft); font-size: 11px; }
+.todo-assignee { font-size: 11px; white-space: nowrap; }
 .todo-source { border-radius: 9999px; padding: 1px 7px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: inherit; font-size: 11px; white-space: nowrap; }
 .todo-card-star {
   position: absolute; top: 8px; right: 8px; z-index: 1;
@@ -1542,12 +1543,15 @@ span.ws-tag { cursor: default; }
 .ws-subtab.active > button[role="tab"] { color: var(--ink); font-weight: 600; }
 .ws-subtab-close { width: 22px; height: 22px; min-height: 0; flex: none; margin-right: 6px; border: 0; border-radius: 9999px; padding: 0; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; }
 .ws-subtab-close:hover { background: var(--surface-strong); color: var(--ink); }
-.ws-todo-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.ws-todo-add { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; gap: 8px; }
+.ws-todo-add select { max-width: 140px; }
 .ws-todo-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
 .ws-todo-table th, .ws-todo-table td { padding: 8px; border-bottom: 1px solid var(--hairline); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .ws-todo-table th { color: var(--muted); font-size: 12px; }
 .ws-todo-table th:first-child { width: 50px; }
-.ws-todo-table th:nth-child(3) { width: 70px; }
+.ws-todo-table th:nth-child(3) { width: 112px; }
+.ws-todo-table th:nth-child(4) { width: 70px; }
+.ws-todo-assignee { width: 100%; min-height: 28px; padding: 2px 4px; font-size: 12px; }
 .ws-todo-table th:last-child { width: 144px; }
 .ws-todo-table p { margin: 4px 0 0; color: var(--body); white-space: pre-wrap; }
 .ws-todo-table small { display: block; margin-top: 4px; color: var(--muted); }
@@ -1695,7 +1699,8 @@ span.ws-tag { cursor: default; }
   .ws-detail-content { padding: 12px; }
   .ws-todo-table th, .ws-todo-table td { padding: 6px 3px; }
   .ws-todo-table th:first-child { width: 34px; }
-  .ws-todo-table th:nth-child(3) { width: 46px; }
+  .ws-todo-table th:nth-child(3) { width: 72px; }
+  .ws-todo-table th:nth-child(4) { width: 46px; }
   .ws-todo-table th:last-child { width: 66px; }
   .ws-todo-actions button { padding-inline: 4px; }
   .ws-matrix { min-width: 0; table-layout: auto; }

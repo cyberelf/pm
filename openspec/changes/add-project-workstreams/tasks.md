@@ -79,3 +79,8 @@ Live check (2026-11-23, platform 1.3.21, real provider, service temporarily boun
 - [x] 12.2 风险提醒 moves to the project's 总览 tab
 - [x] 12.3 待跟踪项 merged into TODO: `todos.source`, migration of open items to TODOs of the 负责人 account or project owner, `workstream_items` dropped, `workstream_item_overdue` retired
 - [x] 12.4 AI 整理 adds follow-ups as TODOs and closes only its own unedited ones; owner sees members' linked TODOs read-only; add a TODO from the workstream view
+
+## 13. Assign workstream TODOs
+
+- [x] 13.1 `todos.assignee_member_id`; assigning moves a TODO to a member account's board or records a free-text assignee on the assigner's board; AI 整理 follow-ups carry the 负责人
+- [x] 13.2 UI: 负责人 column with a member picker in the workstream TODO table, assignee picker when adding, assignee label on board cards

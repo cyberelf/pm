@@ -17,7 +17,7 @@ import json
 import re
 from datetime import date, timedelta
 
-from .members import resolve_owner
+from .members import get_member_or_validation, resolve_owner
 from .sharing import project_role, require_role, role_at_least
 from .timeutil import current_week_key, get_zone, iso_now, parse_iso, utc_now, week_key_for
 from .validation import ValidationError
@@ -574,7 +574,10 @@ def week_materials_by_workstream(conn, project_id, tz_name, week_key, per_workst
 # private to their account: a viewer sees their own, the project owner also
 # sees the members' (read-only). AI 整理 creates its follow-ups as TODOs of
 # the workstream's 负责人 account (or the project owner) and may close only
-# its own ones nobody has edited (todos.source = 'auto').
+# its own ones nobody has edited (todos.source = 'auto'). A TODO can be
+# assigned to a 项目组成员 (todos.assignee_member_id): a member whose account
+# can open the project gets the TODO on their own board, anyone else (a
+# free-text member) is recorded as the assignee on the assigner's board.
 
 AGENT_CLOSE_REASON = "AI 整理：本周证据显示已完成"
 
@@ -605,12 +608,13 @@ def workstream_todo_user(conn, workstream_id):
 
 def link_agent_todo(conn, user_id, workstream_id, title, description="", status="todo", now=None):
     now = now or iso_now()
+    owner = conn.execute("SELECT owner_member_id FROM workstreams WHERE id = ?", (workstream_id,)).fetchone()
     cur = conn.execute(
         """
-        INSERT INTO todos (title, description, status, user_id, source, created_at, updated_at, position)
-        VALUES (?, ?, ?, ?, 'auto', ?, ?, (SELECT COALESCE(MIN(position), 0) - 1 FROM todos WHERE user_id = ? AND status = ?))
+        INSERT INTO todos (title, description, status, user_id, source, assignee_member_id, created_at, updated_at, position)
+        VALUES (?, ?, ?, ?, 'auto', ?, ?, ?, (SELECT COALESCE(MIN(position), 0) - 1 FROM todos WHERE user_id = ? AND status = ?))
         """,
-        (title, description, status, user_id, now, now, user_id, status),
+        (title, description, status, user_id, owner["owner_member_id"] if owner else None, now, now, user_id, status),
     )
     conn.execute(
         "INSERT INTO todo_workstreams (todo_id, workstream_id, is_primary, source, created_at) VALUES (?, ?, 1, 'auto', ?)",
@@ -670,6 +674,56 @@ def close_agent_todos(conn, workstream_id, todo_ids):
     return len(rows)
 
 
+def _member_board(conn, project_id, member):
+    """The account a member's TODOs live on, or None for a free-text member
+    or an account that is disabled or cannot open the project."""
+    if not member or not member["user_id"]:
+        return None
+    user = conn.execute("SELECT enabled FROM users WHERE id = ?", (member["user_id"],)).fetchone()
+    if not user or not user["enabled"] or project_role(conn, project_id, member["user_id"]) is None:
+        return None
+    return member["user_id"]
+
+
+def assign_workstream_todo(conn, project_id, workstream_id, todo_id, member_id, actor_id):
+    """Assign an open TODO linked to the workstream to a project member
+    (empty clears it). The TODO's own account or the project owner may
+    assign. It moves to the member's board when the member's account can
+    open the project, else to the assigner's board with the member recorded
+    as assignee. Not a content edit: an AI TODO stays the agent's."""
+    get_workstream(conn, project_id, workstream_id)
+    row = conn.execute(
+        """
+        SELECT t.* FROM todos t JOIN todo_workstreams tw ON tw.todo_id = t.id
+        WHERE t.id = ? AND tw.workstream_id = ?
+        """,
+        (todo_id, workstream_id),
+    ).fetchone()
+    owner = conn.execute("SELECT user_id FROM projects WHERE id = ?", (project_id,)).fetchone()
+    if not row or (row["user_id"] != actor_id and owner["user_id"] != actor_id):
+        raise ValidationError("TODO not found")
+    if row["status"] == "closed":
+        raise ValidationError("已关闭的 TODO 不能再分配")
+    member = None
+    if member_id not in (None, "", 0, "0"):
+        member = get_member_or_validation(conn, project_id, member_id)
+    target = _member_board(conn, project_id, member) or actor_id
+    assignee = member["id"] if member else None
+    if assignee == row["assignee_member_id"] and target == row["user_id"]:
+        return target
+    position = row["position"]
+    if target != row["user_id"]:
+        position = conn.execute(
+            "SELECT COALESCE(MIN(position), 0) - 1 FROM todos WHERE user_id = ? AND status = ?",
+            (target, row["status"]),
+        ).fetchone()[0]
+    conn.execute(
+        "UPDATE todos SET assignee_member_id = ?, user_id = ?, position = ?, updated_at = ? WHERE id = ?",
+        (assignee, target, position, iso_now(), row["id"]),
+    )
+    return target
+
+
 def open_todos_for_prompt(conn, workstream_id, limit=20):
     return [
         {"id": r["id"], "title": r["title"]}
@@ -715,17 +769,21 @@ def workstream_todos(conn, project_id, workstream_id, viewer_id, closed_limit=20
     scope, params = _todo_scope(conn, project_id, viewer_id)
     sql = f"""
         SELECT t.id, t.title, t.description, t.status, t.source, t.starred, t.user_id, t.updated_at, t.closed_at, t.close_reason,
-               tw.is_primary, u.username
+               tw.is_primary, u.username,
+               COALESCE(am.id, bm.id) AS assignee_member_id, COALESCE(am.name, bm.name, u.username) AS assignee_name
         FROM todo_workstreams tw JOIN todos t ON t.id = tw.todo_id LEFT JOIN users u ON u.id = t.user_id
+        LEFT JOIN project_members am ON am.id = t.assignee_member_id AND am.project_id = ?
+        LEFT JOIN project_members bm ON bm.user_id = t.user_id AND bm.project_id = ?
         WHERE tw.workstream_id = ?{scope} AND {{status}}
     """
+    head = (project_id, project_id, workstream_id, *params)
     open_rows = conn.execute(
         sql.format(status="t.status != 'closed'") + " ORDER BY t.status = 'todo', t.starred DESC, t.position, t.id DESC",
-        (workstream_id, *params),
+        head,
     ).fetchall()
     closed_rows = conn.execute(
         sql.format(status="t.status = 'closed'") + " ORDER BY t.closed_at DESC, t.id DESC LIMIT ?",
-        (workstream_id, *params, closed_limit),
+        (*head, closed_limit),
     ).fetchall()
     return [
         {**dict(r), "is_primary": bool(r["is_primary"]), "mine": r["user_id"] == viewer_id}
