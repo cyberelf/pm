@@ -14,8 +14,10 @@ links or manual snapshots. REPORTS_FAKE_PROVIDER keeps tests offline with a
 deterministic stand-in.
 """
 
+import hashlib
 import json
 import re
+from time import monotonic
 
 from .db import connect
 from .timeutil import current_week_key, iso_now, parse_iso, week_key_for
@@ -30,10 +32,12 @@ from .workstreams import (
     recent_week_keys,
     upsert_snapshot,
     week_materials_by_workstream,
+    workstream_todo_user,
     workstreams_for_prompt,
 )
 
-CLASSIFY_BATCH = 40
+CLASSIFY_BATCH = 20
+SNAPSHOT_BATCH = 4
 PARENT_MATERIALS = 25
 REPORT_EXCERPT_CHARS = 12000
 
@@ -47,7 +51,44 @@ def _fake():
 def _chat(conn, prompt, timeout):
     from .internal_agent import internal_chat, resolve_llm_settings
 
-    return internal_chat(prompt, resolve_llm_settings(conn), timeout=timeout, temperature=0)
+    started = monotonic()
+    outcome = "ok"
+    try:
+        return internal_chat(prompt, resolve_llm_settings(conn), timeout=timeout, temperature=0, max_retries=0)
+    except Exception as exc:
+        outcome = type(exc.__cause__ or exc).__name__
+        raise
+    finally:
+        print(f"workstream LLM: {len(prompt)} chars, {monotonic() - started:.1f}s, {outcome}", flush=True)
+
+
+def _agent_identity(conn):
+    from .internal_agent import resolve_llm_settings
+
+    settings = resolve_llm_settings(conn)
+    return (_fake(), settings["provider"], settings["base_url"], settings["model"])
+
+
+def _input_hash(*values):
+    payload = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _checkpoints(conn, project_id, step):
+    return dict(conn.execute(
+        "SELECT item_key, input_hash FROM workstream_agent_checkpoints WHERE project_id = ? AND step = ?",
+        (project_id, step),
+    ))
+
+
+def _save_checkpoint(conn, project_id, step, item_key, input_hash):
+    conn.execute(
+        """
+        INSERT INTO workstream_agent_checkpoints (project_id, step, item_key, input_hash) VALUES (?, ?, ?, ?)
+        ON CONFLICT(project_id, step, item_key) DO UPDATE SET input_hash = excluded.input_hash
+        """,
+        (project_id, step, str(item_key), input_hash),
+    )
 
 
 def parse_json_array(raw):
@@ -91,41 +132,85 @@ def _material_hint(row):
     return text[:400]
 
 
-def classify_unassigned(conn, project_id, timeout=120, week_key=None):
-    """Link materials without any workstream to the agent's choice; with
-    week_key only materials created that week. Returns how many were linked."""
+def classify_items(conn, project_id, step, load_items, build_prompt, fake_text, apply_link, timeout):
+    """Commit a batch at a time. A link or an explicit null is a completed decision."""
     workstreams = workstreams_for_prompt(conn, project_id)
     if not workstreams:
         return 0
-    tz_name = conn.execute("SELECT timezone FROM projects WHERE id = ?", (project_id,)).fetchone()["timezone"]
-    rows = [
-        r
-        for r in conn.execute(
+    identity = _agent_identity(conn)
+    # Use the same instructions and workstream list that are sent to the model.
+    context_hash = _input_hash(identity, build_prompt(workstreams, []))
+    checkpoints = _checkpoints(conn, project_id, step)
+    items = [item for item in load_items() if checkpoints.get(str(item["id"])) != _input_hash(context_hash, item)]
+    active = {w["id"] for w in workstreams}
+    linked = 0
+    for start in range(0, len(items), CLASSIFY_BATCH):
+        batch = items[start:start + CLASSIFY_BATCH]
+        if _fake():
+            choices = {item["id"]: fake_classify(fake_text(item), workstreams) for item in batch}
+        else:
+            choices = {
+                entry["id"]: entry["workstream_id"]
+                for entry in parse_json_array(_chat(conn, build_prompt(workstreams, batch), timeout))
+                if type(entry.get("id")) is int and "workstream_id" in entry
+            }
+        incomplete = False
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if workstreams != workstreams_for_prompt(conn, project_id) or identity != _agent_identity(conn):
+                raise RuntimeError("整理输入已变化，请重试")
+            current = {item["id"]: item for item in load_items()}
+            saved = _checkpoints(conn, project_id, step)
+            for item in batch:
+                item_id = item["id"]
+                if item_id not in current:  # linked or removed during the call
+                    continue
+                if current[item_id] != item:
+                    incomplete = True
+                    continue
+                input_hash = _input_hash(context_hash, item)
+                if saved.get(str(item_id)) == input_hash:
+                    continue
+                choice = choices.get(item_id)
+                if type(choice) is int and choice in active:
+                    linked += apply_link(item_id, choice)
+                    conn.execute(
+                        "DELETE FROM workstream_agent_checkpoints WHERE project_id = ? AND step = ? AND item_key = ?",
+                        (project_id, step, str(item_id)),
+                    )
+                elif item_id in choices and choice is None:
+                    _save_checkpoint(conn, project_id, step, item_id, input_hash)
+                else:
+                    incomplete = True
+        if incomplete:
+            raise RuntimeError("部分归类缺少有效结果或输入已变化，请重试")
+    return linked
+
+
+def classify_unassigned(conn, project_id, timeout=120, week_key=None):
+    """Classify unassigned materials from the requested project week or initial history."""
+    def load_items():
+        tz_name = conn.execute("SELECT timezone FROM projects WHERE id = ?", (project_id,)).fetchone()["timezone"]
+        rows = conn.execute(
             """
-            SELECT m.id, m.filename, m.summary, m.extracted_text, m.source_type, m.created_at FROM materials m
+            SELECT m.id, m.filename, substr(m.summary, 1, 400) AS summary,
+                substr(m.extracted_text, 1, 400) AS extracted_text, m.source_type, m.created_at FROM materials m
             WHERE m.project_id = ? AND NOT EXISTS (SELECT 1 FROM material_workstreams mw WHERE mw.material_id = m.id)
             ORDER BY m.id DESC
             """,
             (project_id,),
-        ).fetchall()
-        if week_key is None or (parse_iso(r["created_at"]) and week_key_for(parse_iso(r["created_at"]), tz_name) == week_key)
-    ]
-    linked = 0
-    for start in range(0, len(rows), CLASSIFY_BATCH):
-        batch = rows[start:start + CLASSIFY_BATCH]
-        items = [{"id": r["id"], "filename": r["filename"], "summary": _material_hint(r)} for r in batch]
-        if _fake():
-            choices = {item["id"]: fake_classify(f"{item['filename']} {item['summary']}", workstreams) for item in items}
-        else:
-            choices = {
-                entry.get("id"): entry.get("workstream_id")
-                for entry in parse_json_array(_chat(conn, build_classify_prompt(workstreams, items), timeout))
-            }
-        for item in items:
-            if choices.get(item["id"]) is not None and auto_link_material(conn, project_id, item["id"], choices[item["id"]]):
-                linked += 1
-        conn.commit()
-    return linked
+        )
+        return [
+            {"id": r["id"], "filename": r["filename"], "summary": _material_hint(r)}
+            for r in rows
+            if week_key is None or ((created := parse_iso(r["created_at"])) and week_key_for(created, tz_name) == week_key)
+        ]
+
+    return classify_items(
+        conn, project_id, "material", load_items, build_classify_prompt,
+        lambda item: f"{item['filename']} {item['summary']}",
+        lambda item_id, choice: auto_link_material(conn, project_id, item_id, choice), timeout,
+    )
 
 
 # ---------------------------------------------------------------- snapshots
@@ -185,37 +270,17 @@ def _fake_snapshot(item):
     }
 
 
-def extract_snapshots(conn, project_id, week_key, report_md, source="generated", timeout=120, only_missing=False):
-    """Write one snapshot per active workstream for the week; manual
-    snapshots are kept. For the current week the agent also adds follow-ups
-    as TODOs linked to the line and closes its own finished, unedited ones; a past week (history
-    initialisation) only fills workstreams that have no snapshot yet.
-    Returns {"snapshots", "items_added", "items_closed"}."""
-    result = {"snapshots": 0, "items_added": 0, "items_closed": 0}
-    project = conn.execute("SELECT timezone FROM projects WHERE id = ?", (project_id,)).fetchone()
-    rows = [r for r in list_workstreams(conn, project_id) if r["status"] == "active"]
-    if not project or not rows:
-        return result
-    if only_missing:
-        have = {
-            r["workstream_id"]
-            for r in conn.execute(
-                f"SELECT workstream_id FROM workstream_weekly WHERE week_key = ? AND workstream_id IN ({','.join('?' for _ in rows)})",
-                (week_key, *[r["id"] for r in rows]),
-            )
-        }
-        rows = [r for r in rows if r["id"] not in have]
-        if not rows:
-            return result
-    with_items = week_key == current_week_key(project["timezone"])
+def _snapshot_evidence(conn, project_id, week_key, timezone, with_items):
     from .workstream_git import week_items_by_workstream
 
-    materials = week_materials_by_workstream(conn, project_id, project["timezone"], week_key)
+    materials = week_materials_by_workstream(conn, project_id, timezone, week_key)
     git = week_items_by_workstream(conn, project_id, week_key)
     every = list_workstreams(conn, project_id)
     names = {r["id"]: r["name"] for r in every}
-    evidence = []
-    for r in rows:
+    evidence = {}
+    for r in every:
+        if r["status"] != "active":
+            continue
         own = [{"filename": m["filename"], "summary": m["summary"]} for m in materials.get(r["id"], [])]
         seen = {m["id"] for m in materials.get(r["id"], [])}
         for child in every:
@@ -241,27 +306,117 @@ def extract_snapshots(conn, project_id, week_key, report_md, source="generated",
             entry["parent"] = names[r["parent_id"]]
         if with_items:
             entry["open_items"] = open_todos_for_prompt(conn, r["id"])
-        evidence.append(entry)
-    if _fake():
-        answers = {item["id"]: _fake_snapshot(item) for item in evidence}
-    else:
-        answers = {
-            entry.get("id"): entry
-            for entry in parse_json_array(_chat(conn, build_snapshot_prompt(week_key, evidence, report_md, with_items), timeout))
-        }
-    for item in evidence:
-        answer = answers.get(item["id"])
-        if not answer:
+        evidence[r["id"]] = entry
+    return evidence
+
+
+def _snapshot_ids(conn, project_id, week_key):
+    return {
+        row["workstream_id"] for row in conn.execute(
+            """
+            SELECT s.workstream_id FROM workstream_weekly s JOIN workstreams w ON w.id = s.workstream_id
+            WHERE w.project_id = ? AND s.week_key = ?
+            """,
+            (project_id, week_key),
+        )
+    }
+
+
+def _apply_snapshot(conn, week_key, item, answer, source, result):
+    item_id = item["id"]
+    status = answer.get("status")
+    status = status if isinstance(status, str) and status in SNAPSHOT_STATUSES else "steady"
+    if upsert_snapshot(conn, item_id, week_key, status, answer["summary"], answer.get("next_step") or "", source=source):
+        result["snapshots"] += 1
+    if "open_items" in item:
+        new_items = answer.get("new_items")
+        done_ids = answer.get("done_item_ids")
+        if isinstance(new_items, list):
+            result["items_added"] += add_agent_todos(conn, item_id, [t for t in new_items if isinstance(t, str)])
+        if isinstance(done_ids, list):
+            shown = {todo["id"] for todo in item["open_items"]}
+            result["items_closed"] += close_agent_todos(conn, item_id, [i for i in done_ids if type(i) is int and i in shown])
+
+
+def extract_snapshots(conn, project_id, week_key, report_md, source="generated", timeout=120, only_missing=False):
+    """Process changed lines in independent batches. Historical backfill only fills gaps."""
+    result = {"snapshots": 0, "items_added": 0, "items_closed": 0}
+    project = conn.execute("SELECT timezone FROM projects WHERE id = ?", (project_id,)).fetchone()
+    if not project:
+        return result
+    timezone = project["timezone"]
+    with_items = week_key == current_week_key(timezone)
+    if not with_items and not only_missing:
+        return result
+    step = f"snapshot:{week_key}"
+    identity = _agent_identity(conn)
+    report_before = current_report_md(conn, project_id, week_key)[:REPORT_EXCERPT_CHARS]
+    report_md = report_before or report_md
+    context_hash = _input_hash(identity, build_snapshot_prompt(week_key, [], report_md, with_items))
+
+    def load_evidence():
+        return _snapshot_evidence(conn, project_id, week_key, timezone, with_items)
+
+    def input_hash(item):
+        board = workstream_todo_user(conn, item["id"]) if with_items else None
+        return _input_hash(context_hash, item, board)
+
+    saved = _checkpoints(conn, project_id, step)
+    existing = _snapshot_ids(conn, project_id, week_key)
+    pending = [
+        item_id for item_id, item in load_evidence().items()
+        if item_id not in existing or (not only_missing and saved.get(str(item_id)) != input_hash(item))
+    ]
+    for start in range(0, len(pending), SNAPSHOT_BATCH):
+        # Earlier batches may have changed open TODOs that also appear on this line.
+        evidence = load_evidence()
+        batch = [evidence[item_id] for item_id in pending[start:start + SNAPSHOT_BATCH] if item_id in evidence]
+        if not batch:
             continue
-        if str(answer.get("summary") or "").strip():
-            status = answer.get("status") if answer.get("status") in SNAPSHOT_STATUSES else "steady"
-            if upsert_snapshot(conn, item["id"], week_key, status, answer.get("summary"), answer.get("next_step") or "", source=source):
-                result["snapshots"] += 1
-        if with_items:
-            new_items = answer.get("new_items") if isinstance(answer.get("new_items"), list) else []
-            done_ids = answer.get("done_item_ids") if isinstance(answer.get("done_item_ids"), list) else []
-            result["items_added"] += add_agent_todos(conn, item["id"], [t for t in new_items if isinstance(t, str)])
-            result["items_closed"] += close_agent_todos(conn, item["id"], done_ids)
+        hashes = {item["id"]: input_hash(item) for item in batch}
+        if _fake():
+            answers = {item["id"]: _fake_snapshot(item) for item in batch}
+        else:
+            answers = {
+                entry["id"]: entry
+                for entry in parse_json_array(_chat(conn, build_snapshot_prompt(week_key, batch, report_md, with_items), timeout))
+                if type(entry.get("id")) is int
+            }
+        incomplete = False
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (
+                conn.execute("SELECT timezone FROM projects WHERE id = ?", (project_id,)).fetchone()["timezone"] != timezone
+                or (with_items and week_key != current_week_key(timezone))
+                or identity != _agent_identity(conn)
+                or report_before != current_report_md(conn, project_id, week_key)[:REPORT_EXCERPT_CHARS]
+            ):
+                raise RuntimeError("周快照输入已变化，请重试")
+            current = load_evidence()
+            existing = _snapshot_ids(conn, project_id, week_key)
+            saved = _checkpoints(conn, project_id, step)
+            accepted = []
+            for item in batch:
+                item_id = item["id"]
+                if item_id not in current:
+                    continue
+                fresh_hash = input_hash(current[item_id])
+                if item_id in existing and (only_missing or saved.get(str(item_id)) == fresh_hash):
+                    continue
+                answer = answers.get(item_id, {})
+                summary = answer.get("summary")
+                if fresh_hash != hashes[item_id] or not isinstance(summary, str) or not summary.strip():
+                    incomplete = True
+                    continue
+                accepted.append((item, answer))
+            for item, answer in accepted:
+                _apply_snapshot(conn, week_key, item, answer, source, result)
+            for item, _answer in accepted:
+                if with_items:
+                    item = {**item, "open_items": open_todos_for_prompt(conn, item["id"])}
+                _save_checkpoint(conn, project_id, step, item["id"], input_hash(item))
+        if incomplete:
+            raise RuntimeError("部分周快照缺少有效结果或输入已变化，请重试")
     return result
 
 
@@ -331,32 +486,54 @@ def run_workstream_job(db_path, job_id, project_id, timeout=180):
         initial = not project_was_organized(conn, project_id, job_id)
         conn.execute(
             "UPDATE generation_jobs SET status = 'running', input_summary = ?, started_at = ? WHERE id = ?",
-            ("workstreams: initial history + current week" if initial else "workstreams: current week", iso_now(), job_id),
+            ("准备整理", iso_now(), job_id),
         )
         conn.commit()
+        step = "准备整理"
+
+        def run_step(label, operation, *args, **kwargs):
+            nonlocal step
+            step = label
+            conn.execute("UPDATE generation_jobs SET input_summary = ? WHERE id = ?", (step, job_id))
+            conn.commit()
+            started = monotonic()
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                print(f"workstream job {job_id}: {label} {monotonic() - started:.1f}s", flush=True)
+
         try:
             tz_name = conn.execute("SELECT timezone FROM projects WHERE id = ?", (project_id,)).fetchone()["timezone"]
             week = current_week_key(tz_name)
-            from .workstream_git import sync_week
+            from .workstream_git import classify_week_items, sync_week_activity
 
-            git = sync_week(conn, project_id, timeout)
-            linked = classify_unassigned(conn, project_id, timeout, week_key=None if initial else week)
-            filled = backfill_snapshots(conn, project_id, timeout) if initial else 0
-            current = extract_snapshots(conn, project_id, week, current_report_md(conn, project_id, week), "generated", timeout)
-            conn.commit()
+            git_items = run_step("同步 PR / Issue", sync_week_activity, conn, project_id, week)
+            git_linked = run_step("归类 PR / Issue", classify_week_items, conn, project_id, week, timeout) if git_items else 0
+            linked = run_step("归类资料", classify_unassigned, conn, project_id, timeout, week_key=None if initial else week)
+            filled = run_step("补齐历史快照", backfill_snapshots, conn, project_id, timeout) if initial else 0
+            current = run_step(
+                "生成本周快照和 TODO", extract_snapshots,
+                conn, project_id, week, current_report_md(conn, project_id, week), "generated", timeout,
+            )
+            if current_week_key(tz_name) != week:
+                raise RuntimeError("项目已进入新一周，请重试")
+            step = "更新风险提醒"
+            from .risks import evaluate_risks
+
+            evaluate_risks(conn, project_id)
         except Exception as exc:
             conn.rollback()
             conn.execute(
                 "UPDATE generation_jobs SET status = 'failed', failure_reason = ?, completed_at = ? WHERE id = ?",
-                (f"工作线整理失败：{exc}"[:2000], iso_now(), job_id),
+                (f"{step}失败：{exc}"[:2000], iso_now(), job_id),
             )
             conn.commit()
             return
         parts = [f"归类 {linked} 份资料"]
         if initial:
             parts.append(f"补齐 {filled} 周历史快照")
-        if git["items"]:
-            parts.append(f"同步 {git['items']} 条 PR/Issue（AI 归类 {git['linked']} 条）")
+        if git_items:
+            parts.append(f"同步 {git_items} 条 PR/Issue（AI 归类 {git_linked} 条）")
         parts.append(f"更新本周 {current['snapshots']} 条快照")
         if current["items_added"]:
             parts.append(f"新增 {current['items_added']} 条 TODO")
@@ -367,7 +544,4 @@ def run_workstream_job(db_path, job_id, project_id, timeout=180):
             "UPDATE generation_jobs SET status = 'success', output_md = ?, completed_at = ? WHERE id = ?",
             (summary, iso_now(), job_id),
         )
-        from .risks import evaluate_risks
-
-        evaluate_risks(conn, project_id)
         conn.commit()

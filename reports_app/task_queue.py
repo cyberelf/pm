@@ -296,7 +296,8 @@ def task_queue_state(conn, user_id=None, is_admin=False):
     tasks = []
     for row in conn.execute(
         f"""
-        SELECT id, project_id, week_key, trigger_type, provider, status, started_at
+        SELECT id, project_id, week_key, trigger_type, provider, status, started_at,
+            CASE WHEN trigger_type = 'workstreams' AND status = 'running' THEN input_summary END AS stage
         FROM generation_jobs
         WHERE status IN ('queued', 'running'){project_filter}
         ORDER BY id
@@ -305,6 +306,8 @@ def task_queue_state(conn, user_id=None, is_admin=False):
     ):
         item = dict(row)
         item["kind"] = row["trigger_type"] if row["trigger_type"] in ("template", "workstreams") else "report"
+        if item["stage"] is None:
+            del item["stage"]
         item["project_name"] = project_names.get(item["project_id"], "")
         tasks.append(item)
     for row in conn.execute(

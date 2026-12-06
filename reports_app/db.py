@@ -386,6 +386,14 @@ CREATE TABLE IF NOT EXISTS workstream_git_items (
 
 CREATE INDEX IF NOT EXISTS idx_workstream_git_items_project ON workstream_git_items(project_id, week_key);
 CREATE INDEX IF NOT EXISTS idx_workstream_git_items_ws ON workstream_git_items(workstream_id);
+
+CREATE TABLE IF NOT EXISTS workstream_agent_checkpoints (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    step TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    input_hash TEXT NOT NULL,
+    PRIMARY KEY (project_id, step, item_key)
+);
 """
 
 

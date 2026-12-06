@@ -146,6 +146,12 @@ The first release runs as a local personal web application: the browser provides
 
    Rationale: tool chips with durations hidden in tooltips left users seeing only a generic thinking label, because local tools finish in milliseconds while model thinking takes most of the time. Following T3 Code, the answer carries a chronological work log — thinking segments, raw tool calls and interim text — one muted line each, with running rows shimmering and timers ticking, finished rows showing durations, and tool rows expanding to the raw input and a bounded result excerpt. Every run event carries a run-relative server timestamp so live views, reattached views and the stored log agree; the server builds the log from the same events the browser renders and stores it with the answer, where it folds into an elapsed-time summary.
 
+## Resumable workstream organization
+
+The existing queue job runs repository sync, PR / issue classification, material classification, optional historical backfill, and current snapshot and TODO generation in that order. Repository sync checks for remote changes on every run and commits each repository's returned activity separately. SQLite stores per-item fingerprints for explicit no-match decisions and per-workstream, per-week snapshot fingerprints. Existing links and historical snapshots are already durable results.
+
+Fingerprints cover the evidence the relevant model call receives and the configured model and endpoint. Snapshot fingerprints include the resulting open TODO list so changes made by the batch itself do not trigger immediate reprocessing. Each bounded model batch runs outside a write transaction. Before applying results, the worker rechecks the evidence, then commits usable results and their fingerprints together. Missing or stale answers remain eligible for retry. Manual assignments and snapshots keep precedence.
+
 ## Risks / Trade-offs
 
 - CLI provider availability may vary by deployment environment -> Add provider health checks, command path configuration, timeout limits, and clear job failure states.

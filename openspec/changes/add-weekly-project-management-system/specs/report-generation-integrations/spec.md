@@ -147,3 +147,18 @@ The system SHALL execute CLI providers with configured timeouts and bounded inpu
 #### Scenario: Provider timeout
 - **WHEN** a CLI provider exceeds the configured timeout
 - **THEN** the system terminates the provider process and marks the generation job as timed out
+
+### Requirement: Resumable workstream organization
+The system SHALL commit repository sync results, classification decisions, and workstream snapshots with their TODO effects in independent units. Completed classification and snapshot units SHALL be reusable across jobs and restarts while their relevant evidence and model configuration match. The organizer SHALL preserve manual links and snapshots and continue to lock past weeks after history initialization.
+
+#### Scenario: Retry after a later unit fails
+- **WHEN** a workstream organization request fails after some units were committed
+- **THEN** the workspace identifies the failed stage and allows retrying, retaining completed units and sending only unfinished or changed evidence to the model
+
+#### Scenario: Recheck changed inputs
+- **WHEN** the user runs workstream organization again
+- **THEN** the system refreshes current repository activity, reuses explicit no-match classifications for unchanged unassigned items, and recomputes a snapshot when its relevant report, workstream, materials, linked PRs or issues, or open TODO evidence changes
+
+#### Scenario: Bound model calls and surface progress
+- **WHEN** workstream organization processes a stage
+- **THEN** the queue shows the active stage, model input is sent in bounded batches, and a timed-out request fails the stage without SDK retries

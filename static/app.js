@@ -2430,7 +2430,7 @@ function renderWorkstreams(ws) {
     <div class="row workstream-toolbar">
       <button class="primary" type="button" onclick="openWorkstreamDialog()">＋ 新建工作线</button>
       <button type="button" onclick="seedWorkstreams()" title="把「项目计划」页签中项目目标的编号行各生成一条工作线，缩进行或 1.1 编号生成子工作线；已有同名工作线跳过">按项目目标生成</button>
-      <button type="button" id="workstream-organize-btn" onclick="organizeWorkstreams()" ${hasActive && !organizing ? "" : "disabled"} title="${data.organized_at ? "同步本周 PR/Issue，AI 归类本周未归类资料和 PR/Issue，更新本周快照，把需要跟进的事项加为 TODO；过去的周已锁定" : "首次整理：同步本周 PR/Issue，AI 归类全部未归类资料、用历史周报补齐近 8 周快照，并整理本周"}">${organizing ? "整理中…" : "AI 整理"}</button>
+      <button type="button" id="workstream-organize-btn" onclick="organizeWorkstreams()" ${hasActive && !organizing ? "" : "disabled"} title="${job?.status === "failed" ? "保留已保存的结果，继续处理未完成或输入有变化的内容" : data.organized_at ? "同步本周 PR/Issue，处理新增或有变化的未归类内容、工作线快照和 TODO" : "首次整理：同步本周 PR/Issue，归类全部未归类资料，补齐近 8 周历史快照并整理本周"}">${organizing ? "整理中…" : job?.status === "failed" ? "重试整理" : "AI 整理"}</button>
       ${note}
     </div>` : "";
   if (!items.length) {
@@ -5148,7 +5148,7 @@ function renderQueueProgress(data) {
   const limits = data.parallelism && data.capacity ? `（并行 ${data.parallelism} · 上限 ${data.capacity}）` : "";
   bubble.classList.remove("hidden");
   bubble.innerHTML = `<small>任务队列：${running} 生成中 · ${queued} 排队${limits}</small>${tasks.map((task) =>
-    `<span class="queue-task-line">${task.kind === "template" ? "模板 · " : task.kind === "workstreams" ? "工作线整理 · " : ""}${escapeHtml(statusLabel(task.status))} · ${escapeHtml(task.project_name || "")} ${escapeHtml(task.week_key || "")}</span>`).join("")}`;
+    `<span class="queue-task-line">${task.kind === "template" ? "模板 · " : task.kind === "workstreams" ? "工作线整理 · " : ""}${escapeHtml(task.stage || statusLabel(task.status))} · ${escapeHtml(task.project_name || "")} ${escapeHtml(task.week_key || "")}</span>`).join("")}`;
 }
 
 function confirmProjectGeneration(projectId) {

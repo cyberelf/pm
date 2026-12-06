@@ -264,7 +264,7 @@ class WorkstreamTest(unittest.TestCase):
             job = generate_report(self.conn, self.project, "manual", force=True)
         self.assertEqual(self.conn.execute("SELECT status FROM generation_jobs WHERE id = ?", (job,)).fetchone()[0], "success")
 
-    def queue_organize(self):
+    def organize_job(self):
         self.conn.execute(
             "INSERT INTO generation_jobs (project_id, week_key, trigger_type, provider, status, started_at) VALUES (?, ?, 'workstreams', 'internal', 'queued', ?)",
             (self.project, current_week_key(self.tz), iso_now()),
@@ -272,7 +272,12 @@ class WorkstreamTest(unittest.TestCase):
         job = self.conn.execute("SELECT MAX(id) FROM generation_jobs").fetchone()[0]
         self.conn.commit()
         run_workstream_job(self.db_path, job, self.project)
-        row = self.conn.execute("SELECT status, output_md, failure_reason FROM generation_jobs WHERE id = ?", (job,)).fetchone()
+        return self.conn.execute(
+            "SELECT status, output_md, failure_reason FROM generation_jobs WHERE id = ?", (job,)
+        ).fetchone()
+
+    def queue_organize(self):
+        row = self.organize_job()
         self.assertEqual(row["status"], "success", row["failure_reason"])
         return row["output_md"]
 
@@ -310,7 +315,7 @@ class WorkstreamTest(unittest.TestCase):
         self.backdate(old_note)
         fresh = store_manual_material(self.conn, self.project, {"title": "融资路演", "content": "本周两场"})
         self.conn.commit()
-        self.assertEqual(self.queue_organize(), "本周：归类 1 份资料，更新本周 2 条快照")
+        self.assertEqual(self.queue_organize(), "本周：归类 1 份资料，更新本周 1 条快照")
         links = dict(self.conn.execute("SELECT material_id, workstream_id FROM material_workstreams").fetchall())
         self.assertEqual(links.get(fresh), new_ws)
         self.assertNotIn(old_note, links)
@@ -323,6 +328,107 @@ class WorkstreamTest(unittest.TestCase):
         self.assertIsNone(self.conn.execute(
             "SELECT 1 FROM workstream_weekly WHERE workstream_id = ? AND week_key = ?", (new_ws, last_week)
         ).fetchone())
+
+    def test_organize_retries_only_unfinished_or_changed_evidence(self):
+        from reports_app import workstream_agent as agent
+
+        lines = [create_workstream(self.conn, self.project, {"name": name}) for name in ("甲", "乙")]
+        unassigned = store_manual_material(self.conn, self.project, {"title": "杂项", "content": "暂无归属"})
+        week = current_week_key(self.tz)
+        calls = []
+        interrupted = True
+
+        def chat(conn, prompt, timeout):
+            self.assertFalse(conn.in_transaction)
+            if "工作线及本周关联资料：" not in prompt:
+                items = json.loads(prompt.split("\n资料：\n", 1)[1])
+                calls.append(("材料", [i["id"] for i in items]))
+                return json.dumps([{"id": i["id"], "workstream_id": None} for i in items])
+            evidence = json.loads(prompt.split("\n工作线及本周关联资料：\n", 1)[1].split("\n\n周报：", 1)[0])
+            item_id = evidence[0]["id"]
+            calls.append(("快照", item_id))
+            if interrupted and item_id == lines[1]:
+                raise TimeoutError("model timed out")
+            return json.dumps([{
+                "id": item_id, "summary": "处理完成", "status": "advanced",
+                "new_items": ["检查交付"], "done_item_ids": [],
+            }])
+
+        with mock.patch.object(agent, "_fake", return_value=False), mock.patch.object(agent, "_chat", side_effect=chat), \
+                mock.patch.object(agent, "SNAPSHOT_BATCH", 1):
+            job = self.organize_job()
+            self.assertEqual(job["status"], "failed")
+            self.assertIn("生成本周快照和 TODO", job["failure_reason"])
+            self.assertEqual(calls, [("材料", [unassigned]), ("快照", lines[0]), ("快照", lines[1])])
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM workstream_weekly").fetchone()[0], 1)
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM todos").fetchone()[0], 1)
+            calls.clear()
+            interrupted = False
+            self.queue_organize()
+            self.assertEqual(calls, [("快照", lines[1])])
+
+            calls.clear()
+            self.queue_organize()
+            self.assertEqual(calls, [])
+            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM todos").fetchone()[0], 2)
+
+            material = store_manual_material(self.conn, self.project, {"title": "甲线记录", "content": "第一版"})
+            set_material_links(self.conn, self.project, material, lines[0])
+            self.conn.execute("UPDATE materials SET extracted_text = '摘要已修改' WHERE id = ?", (unassigned,))
+            self.queue_organize()
+            self.assertEqual(calls, [("材料", [unassigned]), ("快照", lines[0])])
+
+            calls.clear()
+            self.conn.execute(
+                "INSERT INTO weekly_reports (project_id, week_key, content_md, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (self.project, week, "# 新周报", iso_now(), iso_now()),
+            )
+            self.queue_organize()
+            self.assertEqual(calls, [("快照", lines[0]), ("快照", lines[1])])
+
+    def test_git_no_match_is_reused_until_title_changes(self):
+        from reports_app import workstream_agent as agent
+        from reports_app.workstream_git import classify_week_items, store_week_activity
+
+        line = create_workstream(self.conn, self.project, {"name": "交付"})
+        self.add_repo_row("example/repo")
+        week = current_week_key(self.tz)
+
+        def store(title):
+            store_week_activity(self.conn, self.project, week, [self.extras("example/repo", issues=[(7, title)])])
+            self.conn.commit()
+
+        store("原始标题")
+        item_id = self.conn.execute("SELECT id FROM workstream_git_items").fetchone()[0]
+        with mock.patch.object(agent, "_fake", return_value=False), mock.patch.object(agent, "_chat") as chat:
+            chat.return_value = json.dumps([{"id": item_id, "workstream_id": None}])
+            self.assertEqual(classify_week_items(self.conn, self.project, week), 0)
+            store("原始标题")
+            self.assertEqual(classify_week_items(self.conn, self.project, week), 0)
+            self.assertEqual(chat.call_count, 1)
+            store("交付问题")
+            chat.return_value = json.dumps([{"id": item_id, "workstream_id": line}])
+            self.assertEqual(classify_week_items(self.conn, self.project, week), 1)
+            self.assertEqual(chat.call_count, 2)
+
+    def test_organize_does_not_commit_stale_snapshot(self):
+        from reports_app import workstream_agent as agent
+
+        line = create_workstream(self.conn, self.project, {"name": "交付"})
+        answer = json.dumps([{"id": line, "summary": "旧输入的结果", "new_items": ["旧输入的待办"]}])
+
+        def edit_during_request(conn, prompt, timeout):
+            with connect(self.db_path) as editor:
+                update_workstream(editor, self.project, line, {"goal": "新的交付目标"})
+            return answer
+
+        with mock.patch.object(agent, "_fake", return_value=False), mock.patch.object(agent, "_chat", side_effect=edit_during_request):
+            job = self.organize_job()
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("输入已变化", job["failure_reason"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM workstream_weekly").fetchone()[0], 0)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM todos").fetchone()[0], 0)
+        self.assertIn("更新本周 1 条快照", self.queue_organize())
 
     def test_past_weeks_are_locked_for_snapshots(self):
         ws = create_workstream(self.conn, self.project, {"name": "东风交付"})
@@ -566,6 +672,7 @@ class WorkstreamTest(unittest.TestCase):
         self.assertIn("子工作线", build_classify_prompt(listed, []))
         material = store_manual_material(self.conn, self.project, {"title": "实车周会", "content": "待跟进：确认场地"})
         set_material_links(self.conn, self.project, material, child)
+        self.conn.commit()
         result = extract_snapshots(self.conn, self.project, current_week_key(self.tz), "")
         self.assertEqual(result["snapshots"], 2)
         summaries = dict(self.conn.execute("SELECT workstream_id, summary FROM workstream_weekly").fetchall())
@@ -879,8 +986,33 @@ class WorkstreamTest(unittest.TestCase):
         status, _ = call("writer", "PUT", f"/api/projects/{self.project}/materials/{created['id']}/workstreams", {"primary": ids[1], "related": [ids[2]]})
         self.assertEqual(status, 200)
 
-        status, data = call("writer", "POST", f"{base}/organize")
-        self.assertEqual(status, 202)
+        from reports_app.workstream_git import sync_week_activity
+
+        started, release, returned = threading.Event(), threading.Event(), threading.Event()
+
+        def pause_sync(*args):
+            started.set()
+            try:
+                if not release.wait(5):
+                    raise RuntimeError("test did not release sync")
+                return sync_week_activity(*args)
+            finally:
+                returned.set()
+
+        with mock.patch("reports_app.workstream_git.sync_week_activity", side_effect=pause_sync):
+            try:
+                status, data = call("writer", "POST", f"{base}/organize")
+                self.assertEqual(status, 202)
+                self.assertTrue(started.wait(5))
+                status, tasks = call("writer", "GET", "/api/task-queue")
+                self.assertEqual(status, 200)
+                task = next(t for t in tasks["tasks"] if t["kind"] == "workstreams" and t["id"] == data["id"])
+                self.assertEqual(task["stage"], "同步 PR / Issue")
+                outsider_tasks = call("outsider", "GET", "/api/task-queue")[1]["tasks"]
+                self.assertFalse(any(t["kind"] == "workstreams" and t["id"] == task["id"] for t in outsider_tasks))
+            finally:
+                release.set()
+            self.assertTrue(returned.wait(5))
         status, data = call("writer", "GET", "/api/todos")
         self.assertEqual(data["workstream_options"][0]["project_name"], "agent guard")
         self.assertEqual(call("writer", "DELETE", f"{base}/{ids[3]}")[0], 200)

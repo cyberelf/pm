@@ -270,3 +270,9 @@ Validation (2026-11-23): All 244 unit tests and node --check passed; OpenSpec va
 
 - [x] 30.1 Show open TODO counts, organize workstream detail into tabs, and add a TODO table with shared importance marking (see `add-project-workstreams`)
 - [x] 30.2 Show the open TODO count as a number in the workstream progress view
+
+## 31. Resumable workstream organization
+
+- [x] 31.1 Persist per-item classification and per-week snapshot checkpoints, and resume in independently committed units
+- [x] 31.2 Surface stage progress and failure, and limit each model call to one attempt
+- [x] 31.3 Verify interrupted runs, changed evidence, and unchanged reruns

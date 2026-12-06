@@ -552,7 +552,8 @@ def week_materials_by_workstream(conn, project_id, tz_name, week_key, per_workst
     result = {}
     for row in conn.execute(
         """
-        SELECT m.id, m.filename, m.summary, m.extracted_text, m.source_type, m.created_at, mw.workstream_id, mw.is_primary
+        SELECT m.id, m.filename, substr(m.summary, 1, 300) AS summary,
+            substr(m.extracted_text, 1, 300) AS extracted_text, m.source_type, m.created_at, mw.workstream_id, mw.is_primary
         FROM material_workstreams mw JOIN materials m ON m.id = mw.material_id
         WHERE m.project_id = ? ORDER BY mw.is_primary DESC, m.id DESC
         """,
@@ -563,8 +564,8 @@ def week_materials_by_workstream(conn, project_id, tz_name, week_key, per_workst
             continue
         items = result.setdefault(row["workstream_id"], [])
         if len(items) < per_workstream:
-            summary = row["summary"] or ((row["extracted_text"] or "")[:300] if row["source_type"] == "manual" else "")
-            items.append({"id": row["id"], "filename": row["filename"], "summary": (summary or "")[:300], "primary": bool(row["is_primary"])})
+            summary = row["summary"] or (row["extracted_text"] if row["source_type"] == "manual" else "")
+            items.append({"id": row["id"], "filename": row["filename"], "summary": summary or "", "primary": bool(row["is_primary"])})
     return result
 
 

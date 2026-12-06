@@ -105,7 +105,7 @@ def user_content(prompt, provider, image=None):
 
 
 def internal_chat(prompt, settings, timeout=120, temperature=None, image=None, max_tokens=None,
-                  system=None, history=None):
+                  system=None, history=None, max_retries=None):
     """Run one chat completion through the configured provider and return
     the response text. The configured model must accept images when
     image is given. history is an optional list of earlier
@@ -113,6 +113,8 @@ def internal_chat(prompt, settings, timeout=120, temperature=None, image=None, m
     prompt; system rides in the provider's own system slot."""
     validate_llm_settings(settings)
     client = build_client(settings, timeout=timeout)
+    if max_retries is not None:
+        client = client.with_options(max_retries=max_retries)
     content = user_content(prompt, settings["provider"], image)
     messages = [{"role": item["role"], "content": item["content"]} for item in (history or [])]
     messages.append({"role": "user", "content": content})

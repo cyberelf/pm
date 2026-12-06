@@ -15,11 +15,10 @@ write lock; the report path reuses the extras its context already fetched.
 
 import json
 
-from .timeutil import current_week_key, iso_now, week_bounds
+from .timeutil import current_week_key, iso_now, week_bounds, week_key_for
 from .validation import ValidationError
 
 GIT_KINDS = ("pr", "issue")
-CLASSIFY_BATCH = 60
 PER_WORKSTREAM = 15
 
 
@@ -40,7 +39,7 @@ def syncable_repos(conn, project_id):
     ).fetchall()
 
 
-def fetch_week_activity(conn, project_id):
+def fetch_week_activity(conn, project_id, week_key):
     """Remote reads only: this week's PRs/MRs and issues per syncable repo,
     as the extras shape report context uses."""
     from .git_sources import fetch_repo_extras, git_auth_for_user
@@ -48,14 +47,14 @@ def fetch_week_activity(conn, project_id):
     project = conn.execute("SELECT user_id, timezone FROM projects WHERE id = ?", (project_id,)).fetchone()
     repos = syncable_repos(conn, project_id)
     if not project or not repos:
-        return []
+        return
     auth_info = git_auth_for_user(conn, project["user_id"])
     week_start, week_end = week_bounds(project["timezone"])
-    result = []
+    if week_key_for(week_start, project["timezone"]) != week_key:
+        raise RuntimeError("项目已进入新一周，请重试")
     for repo in repos:
         flags = {"fetch_pull_requests": repo["fetch_pull_requests"], "fetch_issues": repo["fetch_issues"]}
-        result.append(fetch_repo_extras(repo["repo"], week_start, week_end, flags, git_mode=repo["git_mode"], auth_info=auth_info))
-    return result
+        yield fetch_repo_extras(repo["repo"], week_start, week_end, flags, git_mode=repo["git_mode"], auth_info=auth_info)
 
 
 def store_week_activity(conn, project_id, week_key, extras_list):
@@ -85,6 +84,8 @@ def store_week_activity(conn, project_id, week_key, extras_list):
                     ON CONFLICT(repo_id, kind, number, week_key) DO UPDATE SET title = excluded.title, state = excluded.state,
                         merged = excluded.merged, draft = excluded.draft, author = excluded.author, url = excluded.url,
                         updated_at = excluded.updated_at, synced_at = excluded.synced_at
+                    WHERE (title, state, merged, draft, author, url, updated_at) IS NOT
+                        (excluded.title, excluded.state, excluded.merged, excluded.draft, excluded.author, excluded.url, excluded.updated_at)
                     """,
                     (
                         project_id, repo["id"], kind, number, week_key, str(entry.get("title") or "")[:300],
@@ -141,64 +142,62 @@ def build_git_classify_prompt(workstreams, items):
 def classify_week_items(conn, project_id, week_key, timeout=120):
     """Agent links for this week's unlinked items to active workstreams.
     Returns how many were linked."""
-    from .workstream_agent import _chat, _fake, fake_classify, parse_json_array
-    from .workstreams import workstreams_for_prompt
+    from .workstream_agent import classify_items
 
-    workstreams = workstreams_for_prompt(conn, project_id)
-    if not workstreams:
-        return 0
-    active = {w["id"] for w in workstreams}
-    rows = conn.execute(
-        """
-        SELECT g.id, g.kind, g.number, g.title, r.repo, r.notes FROM workstream_git_items g
-        JOIN github_repos r ON r.id = g.repo_id
-        WHERE g.project_id = ? AND g.week_key = ? AND g.workstream_id IS NULL ORDER BY g.id
-        """,
-        (project_id, week_key),
-    ).fetchall()
-    conn.commit()  # nothing pending while the model call runs
-    linked = 0
-    for start in range(0, len(rows), CLASSIFY_BATCH):
-        batch = rows[start:start + CLASSIFY_BATCH]
-        items = [
+    def load_items():
+        rows = conn.execute(
+            """
+            SELECT g.id, g.kind, g.title, r.repo, r.notes FROM workstream_git_items g
+            JOIN github_repos r ON r.id = g.repo_id
+            WHERE g.project_id = ? AND g.week_key = ? AND g.workstream_id IS NULL ORDER BY g.id
+            """,
+            (project_id, week_key),
+        )
+        return [
             {"id": r["id"], "repo": r["repo"], "kind": r["kind"], "title": r["title"], "repo_notes": (r["notes"] or "")[:200]}
-            for r in batch
+            for r in rows
         ]
-        if _fake():
-            choices = {item["id"]: fake_classify(f"{item['repo']} {item['title']}", workstreams) for item in items}
-        else:
-            choices = {
-                entry.get("id"): entry.get("workstream_id")
-                for entry in parse_json_array(_chat(conn, build_git_classify_prompt(workstreams, items), timeout))
-            }
-        for item in items:
-            choice = choices.get(item["id"])
-            try:
-                choice = int(choice) if choice is not None else None
-            except (TypeError, ValueError):
-                choice = None
-            if choice in active:
-                cur = conn.execute(
-                    "UPDATE workstream_git_items SET workstream_id = ?, link_source = 'auto' WHERE id = ? AND workstream_id IS NULL",
-                    (choice, item["id"]),
-                )
-                linked += cur.rowcount
-        conn.commit()
-    return linked
+
+    def apply_link(item_id, choice):
+        return conn.execute(
+            "UPDATE workstream_git_items SET workstream_id = ?, link_source = 'auto' WHERE id = ? AND workstream_id IS NULL",
+            (choice, item_id),
+        ).rowcount
+
+    return classify_items(
+        conn, project_id, f"git:{week_key}", load_items, build_git_classify_prompt,
+        lambda item: f"{item['repo']} {item['title']}", apply_link, timeout,
+    )
+
+
+def sync_week_activity(conn, project_id, week_key):
+    """Refresh remote evidence on each run and commit each repository separately."""
+    errors = []
+    for extras in fetch_week_activity(conn, project_id, week_key):
+        with conn:
+            store_week_activity(conn, project_id, week_key, [extras])
+        for key in ("pull_requests", "issues"):
+            section = extras.get(key)
+            if isinstance(section, dict) and section.get("status") == "error":
+                errors.append(f"{extras['repo']} {key}")
+    if errors:
+        raise RuntimeError(f"仓库读取失败（{'、'.join(errors)}），请重试")
+    with conn:
+        return store_week_activity(conn, project_id, week_key, [])
 
 
 def sync_week(conn, project_id, timeout=120, extras_list=None):
-    """Fetch (unless the extras are given), store and classify the current
-    week's PR / issue activity. Returns {"items", "linked"}."""
+    """Store and classify current-week PR / issue activity."""
     project = conn.execute("SELECT timezone FROM projects WHERE id = ?", (project_id,)).fetchone()
     if not project:
         return {"items": 0, "linked": 0}
     week_key = current_week_key(project["timezone"])
     conn.commit()
     if extras_list is None:
-        extras_list = fetch_week_activity(conn, project_id)
-    items = store_week_activity(conn, project_id, week_key, extras_list)
-    conn.commit()
+        items = sync_week_activity(conn, project_id, week_key)
+    else:
+        with conn:
+            items = store_week_activity(conn, project_id, week_key, extras_list)
     linked = classify_week_items(conn, project_id, week_key, timeout) if items else 0
     return {"items": items, "linked": linked}
 
