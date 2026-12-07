@@ -517,7 +517,7 @@ class CoreTest(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
-    def test_tls_listener_serves_api_for_secure_context_clients(self):
+    def test_tls_listener_serves_api_while_another_client_stalls_during_handshake(self):
         openssl = shutil.which("openssl")
         if not openssl:
             self.skipTest("openssl is required to generate a test certificate")
@@ -533,13 +533,17 @@ class CoreTest(unittest.TestCase):
         thread = threading.Thread(target=tls_server.serve_forever, daemon=True)
         thread.start()
         try:
-            context = ssl._create_unverified_context()
-            client = HTTPSConnection("127.0.0.1", tls_server.server_port, timeout=10, context=context)
-            self.api_request(client, "GET", "/api/state")
-            response = client.getresponse()
-            payload = json.loads(response.read())
-            client.close()
-            self.assertEqual(response.status, 200)
+            with socket.create_connection(tls_server.server_address, timeout=8) as idle_client:
+                context = ssl._create_unverified_context()
+                client = HTTPSConnection("127.0.0.1", tls_server.server_port, timeout=2, context=context)
+                try:
+                    self.api_request(client, "GET", "/api/state")
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    response.read()
+                finally:
+                    client.close()
+                self.assertEqual(idle_client.recv(1), b"")
         finally:
             tls_server.shutdown()
             tls_server.server_close()

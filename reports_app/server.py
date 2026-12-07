@@ -412,6 +412,24 @@ def run(host="127.0.0.1", port=8000, db_path=DB_PATH, tls_port=None, tls_cert=No
             tls_server.server_close()
 
 
+class ThreadingHTTPSServer(ThreadingHTTPServer):
+    def __init__(self, server_address, handler_class, context):
+        self.context = context
+        super().__init__(server_address, handler_class)
+
+    def process_request_thread(self, request, client_address):
+        # Handshake in the worker so an idle client cannot hold up accept().
+        request_timeout = request.gettimeout()
+        try:
+            request.settimeout(5)
+            request = self.context.wrap_socket(request, server_side=True)
+            request.settimeout(request_timeout)
+        except OSError:
+            self.close_request(request)
+            return
+        super().process_request_thread(request, client_address)
+
+
 def build_tls_server(host, tls_port, db_path, tls_cert, tls_key):
     """Builds an HTTPS listener used by devices that need microphone access
     (browsers only expose getUserMedia on secure origins)."""
@@ -419,9 +437,8 @@ def build_tls_server(host, tls_port, db_path, tls_cert, tls_key):
         return None
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(tls_cert, tls_key)
-    httpd = ThreadingHTTPServer((host, int(tls_port)), Handler)
+    httpd = ThreadingHTTPSServer((host, int(tls_port)), Handler, context)
     httpd.db_path = db_path
-    httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
     return httpd
 
 
